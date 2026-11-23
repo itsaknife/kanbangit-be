@@ -7,10 +7,9 @@ import { WorklogsService } from '../worklogs/worklogs.service.js';
 import { WorklogsController } from '../worklogs/worklogs.controller.js';
 import { CommentsService } from '../comments/comments.service.js';
 import { CommentsController } from '../comments/comments.controller.js';
-import { NotificationsController } from '../notifications/notifications.controller.js';
 @Module({
   imports: [AuthModule, RealtimeModule],
-  controllers: [WorklogsController, CommentsController, NotificationsController],
+  controllers: [WorklogsController, CommentsController],
   providers: [
     CollaborationAccess,
     WorklogsService,

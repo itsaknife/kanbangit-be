@@ -12,6 +12,23 @@ const valid = {
 };
 
 describe('validateEnv', () => {
+  it('keeps system Gmail credentials separate from Google login and trims environment values', () => {
+    const env = validateEnv({
+      ...valid,
+      GOOGLE_CLIENT_ID: 'login-client',
+      GOOGLE_CLIENT_SECRET: 'login-secret',
+      GMAIL_CLIENT_ID: ' mail-client ',
+      GMAIL_CLIENT_SECRET: ' mail-secret ',
+      GMAIL_REFRESH_TOKEN: ' refresh-token ',
+      GMAIL_SENDER_EMAIL: ' sender@example.test ',
+    });
+    expect(env.GMAIL_CLIENT_ID).toBe('mail-client');
+    expect(env.GMAIL_CLIENT_SECRET).toBe('mail-secret');
+    expect(env.GMAIL_REFRESH_TOKEN).toBe('refresh-token');
+    expect(env.GMAIL_SENDER_EMAIL).toBe('sender@example.test');
+    expect(env.GOOGLE_CLIENT_ID).toBe('login-client');
+    expect(validateEnv(valid).GMAIL_REFRESH_TOKEN).toBeUndefined();
+  });
   it('điền giá trị mặc định cho biến không bắt buộc', () => {
     const env = validateEnv(valid);
     expect(env.PORT).toBe(4000);

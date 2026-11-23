@@ -32,6 +32,7 @@ export class WorklogsService {
       const rows = canView
         ? await tx.worklog.findMany({
             where: {
+              // Historical worklogs remain part of time reports after issue deletion.
               issue: { repoId },
               ...(query.issueId ? { issueId: query.issueId } : {}),
               ...(!query.issueId || query.memberId
@@ -91,7 +92,7 @@ export class WorklogsService {
     return this.access.transaction(user, repoId, async (tx, viewer) => {
       const issue = await this.access.issue(tx, repoId, issueId);
       const graph = await tx.issue.findMany({
-        where: { repoId },
+        where: { repoId, deletedAt: null },
         select: { id: true, parentId: true, estimateMinutes: true },
       });
       const ids = [issueId, ...descendantIds(graph, issueId)];
@@ -153,7 +154,9 @@ export class WorklogsService {
     const timing = validateWorklog(dto.startAt, dto.endAt);
     try {
       return await this.access.transaction(user, repoId, async (tx, viewer) => {
-        const old = id ? await tx.worklog.findFirst({ where: { id, issue: { repoId } } }) : null;
+        const old = id
+          ? await tx.worklog.findFirst({ where: { id, issue: { repoId, deletedAt: null } } })
+          : null;
         if (id && !old) throw new NotFoundException('Không tìm thấy worklog');
         if (old && !this.access.canManage(viewer, old.memberId))
           throw new ForbiddenException('Bạn chỉ được sửa worklog của mình');
@@ -208,7 +211,7 @@ export class WorklogsService {
   remove(user: User, repoId: string, id: string) {
     return this.access.transaction(user, repoId, async (tx, viewer) => {
       if (viewer.role !== 'OWNER') throw new ForbiddenException('Chỉ Owner được xóa worklog');
-      const row = await tx.worklog.findFirst({ where: { id, issue: { repoId } } });
+      const row = await tx.worklog.findFirst({ where: { id, issue: { repoId, deletedAt: null } } });
       if (!row) throw new NotFoundException('Không tìm thấy worklog');
       await tx.worklog.delete({ where: { id } });
       return { id };

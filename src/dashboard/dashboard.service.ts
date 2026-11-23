@@ -45,7 +45,7 @@ export class DashboardService {
     }
 
     const issues = await this.prisma.issue.findMany({
-      where: { repoId },
+      where: { repoId, deletedAt: null },
       select: { status: true, assignees: true, closedAt: true },
     });
 

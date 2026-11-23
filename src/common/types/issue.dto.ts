@@ -12,6 +12,7 @@ export interface IssueDto {
   labels: Array<{ name: string; color: string }>;
   assignees: Array<{ login: string; avatarUrl: string }>;
   assigneeId: string | null;
+  teamId: string | null;
   author: { login: string; avatarUrl: string } | null;
   htmlUrl: string | null;
   createdAt: string;

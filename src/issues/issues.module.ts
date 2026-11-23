@@ -6,11 +6,13 @@ import { GithubModule } from '../github/github.module.js';
 import { RealtimeModule } from '../realtime/realtime.module.js';
 import { IssuesController } from './issues.controller.js';
 import { IssuesService } from './issues.service.js';
+import { IssueDeletionController } from './issue-deletion.controller.js';
+import { IssueDeletionService } from './issue-deletion.service.js';
 
 @Module({
   imports: [AuthModule, AccessModule, GithubModule, RealtimeModule, AiModule],
-  controllers: [IssuesController],
-  providers: [IssuesService],
+  controllers: [IssuesController, IssueDeletionController],
+  providers: [IssuesService, IssueDeletionService],
   exports: [IssuesService],
 })
 export class IssuesModule {}

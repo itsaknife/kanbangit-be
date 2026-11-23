@@ -22,13 +22,17 @@ export class NotificationsController {
       where: { userId: user.id, isActive: true },
       select: { repositoryId: true },
     });
-    const where = { userId: user.id, repositoryId: { in: memberships.map((m) => m.repositoryId) } };
+    const where = {
+      userId: user.id,
+      inApp: true,
+      repositoryId: { in: memberships.map((m) => m.repositoryId) },
+    };
     const [rows, unreadCount] = await Promise.all([
       this.prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, take: 100 }),
       this.prisma.notification.count({ where: { ...where, readAt: null } }),
     ]);
     const issues = await this.prisma.issue.findMany({
-      where: { id: { in: rows.map((n) => n.issueId) } },
+      where: { id: { in: rows.flatMap((n) => (n.issueId ? [n.issueId] : [])) }, deletedAt: null },
       select: { id: true, issueCode: true, title: true },
     });
     return {

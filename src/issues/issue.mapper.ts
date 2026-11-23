@@ -115,6 +115,7 @@ export function toIssueDto(issue: Issue): IssueDto {
     closedAt: issue.closedAt?.toISOString() ?? null,
     dueDate: issue.dueDate?.toISOString() ?? null,
     assigneeId: issue.assigneeId ?? null,
+    teamId: issue.teamId ?? null,
     startDate: issue.startDate?.toISOString().slice(0, 10) ?? null,
     endDate: issue.endDate?.toISOString().slice(0, 10) ?? null,
     estimateMinutes: issue.estimateMinutes ?? null,

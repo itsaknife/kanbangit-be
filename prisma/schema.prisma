@@ -33,6 +33,9 @@ model User {
   memberships           RepositoryMember[]
   mentions CommentMention[]
   notifications Notification[]
+  notificationPrefs NotificationPreference[]
+  projectInvitationsSent ProjectInvitation[] @relation("InvitationSender")
+  projectInvitationsAccepted ProjectInvitation[] @relation("InvitationAccepter")
 }
 
 /// Repository đã kết nối; UUID nội bộ độc lập với githubId.
@@ -61,6 +64,7 @@ model AuthIdentity {
  @@index([email])
 }
 model Repository {
+  displayName String?
  providerType ProjectProvider @default(GITHUB)
   id            String   @id @default(uuid())
   legacyId      Int?     @unique
@@ -81,10 +85,40 @@ model Repository {
   weeklySummaries WeeklySummary[]
   members         RepositoryMember[]
   trackers        Tracker[]
+  teams           Team[]
   trackerPrefixes TrackerPrefix[]
   syncJobs SyncJob[]
   webhookEvents WebhookEvent[]
   notifications Notification[]
+  notificationPrefs NotificationPreference[]
+  invitations ProjectInvitation[]
+}
+
+enum ProjectInvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+model ProjectInvitation {
+  id String @id @default(uuid())
+  projectId String
+  project Repository @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  email String
+  tokenHash String @unique
+  status ProjectInvitationStatus @default(PENDING)
+  invitedById String
+  invitedBy User @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Restrict)
+  expiresAt DateTime @db.Timestamptz(3)
+  acceptedById String?
+  acceptedBy User? @relation("InvitationAccepter", fields: [acceptedById], references: [id], onDelete: SetNull)
+  acceptedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // The migration adds a partial unique index for PENDING emails per project.
+  @@index([projectId, status, expiresAt])
 }
 
 enum RepositoryRole {
@@ -119,6 +153,7 @@ model RepositoryMember {
   statusChanges IssueStatusHistory[]
   worklogs Worklog[]
   comments Comment[]
+  teamMemberships TeamMember[]
 
   @@unique([repositoryId, userId])
   @@unique([repositoryId, githubUserId])
@@ -209,12 +244,16 @@ model Issue {
   githubUpdatedAt DateTime?
   githubCreatedAt DateTime?
   closedAt     DateTime?
+  /// Hidden in KanbanGit only. Retain GitHub identifiers and all historical relations.
+  deletedAt    DateTime?
   /// Hạn hoàn thành do Kanbangit quản lý; GitHub Issues không có trường tương ứng.
   dueDate      DateTime?
   startDate DateTime? @db.Date
   endDate DateTime? @db.Date
   estimateMinutes Int?
   assigneeId String?
+  teamId String?
+  team Team? @relation(fields: [teamId], references: [id], onDelete: SetNull)
   assignee RepositoryMember? @relation(fields: [assigneeId, repoId], references: [id, repositoryId], onDelete: Restrict)
   parentId String?
   parent Issue? @relation("IssueHierarchy", fields: [parentId, repoId], references: [id, repoId], onDelete: Restrict)
@@ -236,6 +275,7 @@ model Issue {
   @@unique([id, repoId])
   @@unique([repoId, issueCode])
   @@index([repoId, trackerId])
+  @@index([repoId, deletedAt])
   @@unique([githubId])
   @@index([repoId, status])
   @@index([repoId, closedAt])
@@ -243,6 +283,7 @@ model Issue {
   @@index([repoId, endDate])
   @@index([repoId, parentId])
   @@index([repoId, assigneeId])
+  @@index([repoId, teamId])
 }
 
 model Worklog {
@@ -302,22 +343,62 @@ model Attachment {
   @@index([commentId])
 }
 
-// M4 only delivers mentions. Other notification groups/preferences/email are M6.
+// Durable channel decisions and event deduplication; null issue/comment supports project events.
 model Notification {
   id String @id @default(uuid())
   userId String
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   repositoryId String @map("projectId")
   repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
-  issueId String
-  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
-  commentId String
-  comment Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  issueId String?
+  issue Issue? @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  commentId String?
+  comment Comment? @relation(fields: [commentId], references: [id], onDelete: Cascade)
   type String @default("MENTION")
+  eventKey String? @unique
+  title String @default("")
+  message String @default("")
+  inApp Boolean @default(true)
+  emailOutbox NotificationEmailOutbox?
   readAt DateTime?
   createdAt DateTime @default(now())
   @@unique([commentId, userId])
   @@index([userId, createdAt])
+}
+
+model NotificationPreference {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repositoryId String @map("projectId")
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  assignment Boolean @default(true)
+  mention Boolean @default(true)
+  status Boolean @default(true)
+  deadline Boolean @default(true)
+  emailAssignment Boolean @default(true)
+  emailMention Boolean @default(true)
+  emailStatus Boolean @default(true)
+  emailDeadline Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([userId, repositoryId])
+}
+
+model NotificationEmailOutbox {
+  id String @id @default(uuid())
+  notificationId String @unique
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  status String @default("PENDING")
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseUntil DateTime?
+  leaseToken String?
+  lastError String?
+  sentAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([status, nextAttemptAt])
 }
 
 model IssueStatusHistory {
@@ -379,4 +460,32 @@ model WeeklySummary {
   createdAt   DateTime   @default(now())
 
   @@index([repoId, createdAt])
+}
+
+model Team {
+  id String @id @default(uuid())
+  repositoryId String @map("projectId")
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  name String
+  description String?
+  members TeamMember[]
+  issues Issue[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([id, repositoryId])
+  @@unique([repositoryId, name])
+}
+
+model TeamMember {
+  id String @id @default(uuid())
+  repositoryId String @map("projectId")
+  teamId String
+  team Team @relation(fields: [teamId, repositoryId], references: [id, repositoryId], onDelete: Cascade)
+  repositoryMemberId String
+  repositoryMember RepositoryMember @relation(fields: [repositoryMemberId, repositoryId], references: [id, repositoryId], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([teamId, repositoryMemberId])
+  @@index([repositoryMemberId, repositoryId])
 }

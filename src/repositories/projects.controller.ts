@@ -9,7 +9,8 @@ import { RepositoriesService } from './repositories.service.js';
 import { DEFAULT_TRACKERS } from './default-trackers.js';
 import { CreateRepositoryDto } from './dto/create-repository.dto.js';
 import { ImportRepositoryDto, TransferOwnerDto } from './dto/core-repository.dto.js';
-import { Patch } from '@nestjs/common';
+import { Patch, Delete } from '@nestjs/common';
+import { RenameProjectDto, DeleteProjectDto } from './dto/core-repository.dto.js';
 class CreateLocalProjectDto {
   @IsString() @Length(1, 100) @Matches(/\S/) name!: string;
   @IsOptional() @IsString() @Length(0, 350) description?: string;
@@ -17,6 +18,20 @@ class CreateLocalProjectDto {
 @Controller('projects')
 @UseGuards(JwtAuthGuard)
 export class ProjectsController {
+  @Patch(':repoId') rename(
+    @CurrentUser() u: User,
+    @Param('repoId', ParseUUIDPipe) id: string,
+    @Body() dto: RenameProjectDto,
+  ) {
+    return this.repositories.rename(u, id, dto.name);
+  }
+  @Delete(':repoId') remove(
+    @CurrentUser() u: User,
+    @Param('repoId', ParseUUIDPipe) id: string,
+    @Body() dto: DeleteProjectDto,
+  ) {
+    return this.repositories.removeProject(u, id, dto.confirmation);
+  }
   constructor(
     private readonly prisma: PrismaService,
     private readonly repositories: RepositoriesService,

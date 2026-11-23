@@ -61,7 +61,7 @@ export class EmbeddingService {
     for (;;) {
       const pending = await this.prisma.$queryRaw<PendingIssue[]>`
         SELECT id, title, body FROM "Issue"
-        WHERE "projectId" = ${repoId} AND embedding IS NULL
+        WHERE "projectId" = ${repoId} AND "deletedAt" IS NULL AND embedding IS NULL
         ORDER BY id LIMIT ${BATCH_SIZE}`;
       if (pending.length === 0) return;
 
@@ -75,7 +75,7 @@ export class EmbeddingService {
       for (const [index, issue] of pending.entries()) {
         const literal = toVectorLiteral(vectors[index] ?? []);
         await this.prisma
-          .$executeRaw`UPDATE "Issue" SET embedding = ${literal}::vector WHERE id = ${issue.id}`;
+          .$executeRaw`UPDATE "Issue" SET embedding = ${literal}::vector WHERE id = ${issue.id} AND "deletedAt" IS NULL`;
       }
     }
   }

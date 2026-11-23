@@ -17,8 +17,11 @@ export class SyncService {
 
   async info(user: User, repoId: string, issueId: string) {
     const { member, connected } = await this.access.requireMember(user, repoId);
-    if(connected.providerType !== 'GITHUB') throw new BadRequestException('Project local không có GitHub Sync');
-    const issue = await this.prisma.issue.findFirst({ where: { id: issueId, repoId } });
+    if (connected.providerType !== 'GITHUB')
+      throw new BadRequestException('Project local không có GitHub Sync');
+    const issue = await this.prisma.issue.findFirst({
+      where: { id: issueId, repoId, deletedAt: null },
+    });
     if (!issue) throw new NotFoundException('Không tìm thấy issue trong repository');
     const job = await this.prisma.syncJob.findFirst({
       where: { issueId },
@@ -38,9 +41,14 @@ export class SyncService {
   }
 
   async queue(user: User, repoId: string, page: number, limit: number) {
-    const {connected}=await this.access.requireConnectedOwner(user, repoId);
-    if(connected.providerType !== 'GITHUB') throw new BadRequestException('Project local không có GitHub Sync');
-    const where: Prisma.IssueWhereInput = { repoId, syncStatus: { not: 'SYNCED' } };
+    const { connected } = await this.access.requireConnectedOwner(user, repoId);
+    if (connected.providerType !== 'GITHUB')
+      throw new BadRequestException('Project local không có GitHub Sync');
+    const where: Prisma.IssueWhereInput = {
+      repoId,
+      deletedAt: null,
+      syncStatus: { not: 'SYNCED' },
+    };
     const [issues, total] = await Promise.all([
       this.prisma.issue.findMany({
         where,
@@ -71,11 +79,16 @@ export class SyncService {
   }
 
   async retry(user: User, repoId: string, issueId?: string) {
-    const {connected}=await this.access.requireConnectedOwner(user, repoId);
-    if(connected.providerType !== 'GITHUB') throw new BadRequestException('Project local không có GitHub Sync');
+    const { connected } = await this.access.requireConnectedOwner(user, repoId);
+    if (connected.providerType !== 'GITHUB')
+      throw new BadRequestException('Project local không có GitHub Sync');
     const rows = await this.access.ownerTransaction(user, repoId, async (tx) => {
       const issues = await tx.issue.findMany({
-        where: { repoId, ...(issueId ? { id: issueId } : { syncStatus: 'NEEDS_ATTENTION' }) },
+        where: {
+          repoId,
+          deletedAt: null,
+          ...(issueId ? { id: issueId } : { syncStatus: 'NEEDS_ATTENTION' }),
+        },
       });
       if (issueId && !issues.length)
         throw new NotFoundException('Không tìm thấy issue trong repository');
@@ -105,16 +118,22 @@ export class SyncService {
       return queued;
     });
     if (rows.length) {
-      const graph = await this.prisma.issue.findMany({
-        where: { repoId },
-        select: { id: true, parentId: true, estimateMinutes: true },
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${repoId} FOR UPDATE`;
+        const graph = await tx.issue.findMany({
+          where: { repoId, deletedAt: null },
+          select: { id: true, parentId: true, estimateMinutes: true },
+        });
+        const visible = await tx.issue.findMany({
+          where: { repoId, id: { in: rows.map((row) => row.id) }, deletedAt: null },
+        });
+        visible.forEach((row) =>
+          this.realtime.emitIssueUpdated(repoId, {
+            ...toIssueDto(row),
+            ...estimateTotals(graph, row.id),
+          }),
+        );
       });
-      rows.forEach((row) =>
-        this.realtime.emitIssueUpdated(repoId, {
-          ...toIssueDto(row),
-          ...estimateTotals(graph, row.id),
-        }),
-      );
     }
     return { queued: rows.length };
   }

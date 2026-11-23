@@ -14,13 +14,31 @@ import type { CreateRepositoryDto } from './dto/create-repository.dto.js';
 import { MembersService } from './members.service.js';
 @Injectable()
 export class RepositoriesService {
+  async rename(user: User, repoId: string, name: string) {
+    await this.access.ownerTransaction(user, repoId, async (tx) => {
+      await tx.repository.update({ where: { id: repoId }, data: { displayName: name.trim() } });
+    });
+    return this.get(user, repoId);
+  }
+  async removeProject(user: User, repoId: string, confirmation: string) {
+    await this.access.ownerTransaction(user, repoId, async (tx) => {
+      const project = await tx.repository.findUniqueOrThrow({ where: { id: repoId } });
+      if (confirmation !== (project.displayName ?? project.fullName))
+        throw new BadRequestException('Tên xác nhận không khớp với Project');
+      // Break self references before deleting descendants and their dependent records.
+      await tx.issue.updateMany({ where: { repoId }, data: { parentId: null } });
+      await tx.issue.deleteMany({ where: { repoId } });
+      await tx.repository.delete({ where: { id: repoId } });
+    });
+    return { id: repoId };
+  }
   constructor(
     private readonly prisma: PrismaService,
     private readonly github: GithubService,
     private readonly access: AccessService,
     private readonly issues: IssuesService,
     private readonly members: MembersService,
-  ) { }
+  ) {}
   async list(user: User) {
     const repos = await this.prisma.repository.findMany({
       where: { members: { some: { userId: user.id, isActive: true } } },
@@ -43,12 +61,15 @@ export class RepositoriesService {
   }
   async get(user: User, repoId: string) {
     const { connected, member } = await this.access.requireMember(user, repoId);
-    const openIssuesCount = await this.prisma.issue.count({ where: { repoId, state: 'open' } });
+    const openIssuesCount = await this.prisma.issue.count({
+      where: { repoId, state: 'open', deletedAt: null },
+    });
     return {
       id: connected.id,
       githubId: connected.githubId?.toString() ?? null,
       providerType: connected.providerType,
       name: connected.name,
+      displayName: connected.displayName ?? connected.fullName,
       owner: connected.owner,
       fullName: connected.fullName,
       description: connected.description,
@@ -110,7 +131,8 @@ export class RepositoriesService {
   }
   async connect(user: User, repoId: string) {
     const { connected } = await this.access.requireConnectedOwner(user, repoId);
-    if (connected.providerType !== 'GITHUB') throw new BadRequestException('Project local không đồng bộ GitHub');
+    if (connected.providerType !== 'GITHUB')
+      throw new BadRequestException('Project local không đồng bộ GitHub');
     const github = (await this.github.listRepos(user, true)).find(
       (repo) => BigInt(repo.id) === connected.githubId,
     );
@@ -161,7 +183,8 @@ export class RepositoriesService {
   }
   async syncMembers(user: User, repoId: string) {
     const { connected } = await this.access.requireConnectedOwner(user, repoId);
-    if (connected.providerType !== 'GITHUB') throw new BadRequestException('Project local không đồng bộ GitHub');
+    if (connected.providerType !== 'GITHUB')
+      throw new BadRequestException('Project local không đồng bộ GitHub');
     return this.members.sync(user, connected);
   }
   async transferOwner(user: User, repoId: string, memberId: string) {

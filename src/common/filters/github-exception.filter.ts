@@ -10,6 +10,8 @@ export function translateGithubError(error: RequestError): { status: number; mes
   switch (error.status) {
     case 401:
       return { status: 401, message: 'Phiên GitHub đã hết hạn hoặc bị thu hồi, hãy đăng nhập lại' };
+    case 429:
+      return { status: 429, message: 'Đã vượt giới hạn gọi GitHub, hãy thử lại sau ít phút' };
     case 403:
       return /rate limit/i.test(detail)
         ? { status: 429, message: 'Đã vượt giới hạn gọi GitHub, hãy thử lại sau ít phút' }

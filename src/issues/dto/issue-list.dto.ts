@@ -17,6 +17,7 @@ export class IssueListQuery {
   @IsOptional() @IsEnum(IssueStatus) status?: IssueStatus;
   @IsOptional() @IsUUID() trackerId?: string;
   @IsOptional() @IsUUID() assigneeId?: string;
+  @IsOptional() @IsUUID() teamId?: string;
   @IsOptional() @IsUUID() parentId?: string;
   @IsOptional() @IsString() @MaxLength(100) label?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;

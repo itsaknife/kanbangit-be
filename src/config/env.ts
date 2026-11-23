@@ -12,6 +12,12 @@ export interface Env {
   /** Bật SSL khi nối database (Supabase cần bật, Postgres cài trên máy thì tắt). */
   DATABASE_SSL: boolean;
   SYNC_WORKER_ENABLED: boolean;
+  NOTIFICATION_WORKER_ENABLED: boolean;
+  GMAIL_CLIENT_ID?: string;
+  GMAIL_CLIENT_SECRET?: string;
+  GMAIL_REFRESH_TOKEN?: string;
+  GMAIL_SENDER_EMAIL?: string;
+  ATTACHMENT_STORAGE_PATH?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID: string;
@@ -70,6 +76,14 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     DATABASE_SSL: optional(raw, 'DATABASE_SSL', 'true') !== 'false',
     SYNC_WORKER_ENABLED:
       optional(raw, 'SYNC_WORKER_ENABLED', raw.NODE_ENV === 'test' ? 'false' : 'true') !== 'false',
+    NOTIFICATION_WORKER_ENABLED:
+      optional(raw, 'NOTIFICATION_WORKER_ENABLED', raw.NODE_ENV === 'test' ? 'false' : 'true') !==
+      'false',
+    GMAIL_CLIENT_ID: optional(raw, 'GMAIL_CLIENT_ID', '') || undefined,
+    GMAIL_CLIENT_SECRET: optional(raw, 'GMAIL_CLIENT_SECRET', '') || undefined,
+    GMAIL_REFRESH_TOKEN: optional(raw, 'GMAIL_REFRESH_TOKEN', '') || undefined,
+    GMAIL_SENDER_EMAIL: optional(raw, 'GMAIL_SENDER_EMAIL', '') || undefined,
+    ATTACHMENT_STORAGE_PATH: optional(raw, 'ATTACHMENT_STORAGE_PATH', '') || undefined,
     GOOGLE_CLIENT_ID: optional(raw, 'GOOGLE_CLIENT_ID', '') || undefined,
     GOOGLE_CLIENT_SECRET: optional(raw, 'GOOGLE_CLIENT_SECRET', '') || undefined,
     GITHUB_CLIENT_ID: required(raw, 'GITHUB_CLIENT_ID'),

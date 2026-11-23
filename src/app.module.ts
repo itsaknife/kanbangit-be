@@ -15,11 +15,19 @@ import { WebhooksModule } from './webhooks/webhooks.module.js';
 import { TrackersModule } from './trackers/trackers.module.js';
 import { CollaborationModule } from './collaboration/collaboration.module.js';
 import { SyncModule } from './sync/sync.module.js';
+import { MailModule } from './mail/mail.module.js';
+import { TeamsModule } from './teams/teams.module.js';
+import { ProjectMembersModule } from './project-members/project-members.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
     PrismaModule,
+    MailModule,
+    NotificationsModule,
+    TeamsModule,
+    ProjectMembersModule,
     AuthModule,
     RepositoriesModule,
     IssuesModule,

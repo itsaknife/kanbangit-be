@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { allocateIssueCode } from '../trackers/trackers.service.js';
@@ -33,6 +34,7 @@ import {
 } from './issue.rules.js';
 import type { IssueListQuery } from './dto/issue-list.dto.js';
 import { localIdFromBody } from '../sync/sync.rules.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 @Injectable()
 export class IssuesService {
@@ -42,6 +44,7 @@ export class IssuesService {
     private readonly access: AccessService,
     private readonly realtime: RealtimeGateway,
     private readonly embeddings: EmbeddingService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   async list(user: User, repoId: string, input?: string | IssueListQuery) {
@@ -50,9 +53,11 @@ export class IssuesService {
     const search = query.search?.trim();
     const where: Prisma.IssueWhereInput = {
       repoId,
+      deletedAt: null,
       ...(query.status && { status: query.status }),
       ...(query.trackerId && { trackerId: query.trackerId }),
       ...(query.assigneeId && { assigneeId: query.assigneeId }),
+      ...(query.teamId && { teamId: query.teamId }),
       ...(query.parentId && { parentId: query.parentId }),
       ...(query.label && { labels: { array_contains: [{ name: query.label }] } }),
       ...(search && {
@@ -68,7 +73,7 @@ export class IssuesService {
     };
     const orderBy = { [query.sortBy ?? 'createdAt']: query.sortOrder ?? 'desc' };
     const graph = await this.prisma.issue.findMany({
-      where: { repoId },
+      where: { repoId, deletedAt: null },
       select: { id: true, parentId: true, estimateMinutes: true },
     });
     const rows = await this.prisma.issue.findMany({
@@ -99,7 +104,7 @@ export class IssuesService {
     await this.access.requireMember(user, repoId);
     const issue = await this.find(this.prisma, repoId, id);
     const nodes = await this.prisma.issue.findMany({
-      where: { repoId },
+      where: { repoId, deletedAt: null },
       select: { id: true, parentId: true, estimateMinutes: true },
     });
     return { ...toIssueDto(issue), ...estimateTotals(nodes, issue.id) };
@@ -138,11 +143,12 @@ export class IssuesService {
         dto.estimateMinutes,
       );
       const nodes = await tx.issue.findMany({
-        where: { repoId },
+        where: { repoId, deletedAt: null },
         select: { id: true, parentId: true, estimateMinutes: true },
       });
       validateHierarchy(nodes, id, dto.parentId ?? null);
       const assignee = await this.assignee(tx, repoId, dto.assigneeId, dto.assignees);
+      await this.validateTeam(tx, repoId, dto.teamId);
       const title = dto.title.trim();
       if (!title) throw new BadRequestException('Tiêu đề bắt buộc');
       const status = dto.status ?? IssueStatus.todo;
@@ -157,6 +163,7 @@ export class IssuesService {
           state: githubStateForStatus(status),
           ...planning,
           parentId: dto.parentId ?? null,
+          teamId: dto.teamId ?? null,
           ...assignee,
           labels: (dto.labels ?? []).map((name) => ({ name, color: 'ededed' })),
           authorLogin: user.login,
@@ -169,10 +176,11 @@ export class IssuesService {
         data: { issueId: id, toStatus: status, changedById: memberId },
       });
       await this.queue(tx, created);
+      await this.notifications?.notifyIssueChange(null, created, user.id, tx);
       return created;
     });
     const result = await this.get(user, repoId, issue.id);
-    this.realtime.emitIssueCreated(repoId, result);
+    await this.publishGithub({ row: issue, created: true });
     this.embeddings.queueRepo(repoId);
     return result;
   }
@@ -185,6 +193,7 @@ export class IssuesService {
   ): Promise<IssueDto> {
     const issue = await this.transaction(user, repoId, async (tx, memberId) => {
       const existing = await this.find(tx, repoId, id);
+      await this.validateTeam(tx, repoId, dto.teamId);
       if (dto.title !== undefined && (dto.title === null || !dto.title.trim()))
         throw new BadRequestException('Tiêu đề bắt buộc');
       if (dto.trackerId && dto.trackerId !== existing.trackerId) {
@@ -210,7 +219,7 @@ export class IssuesService {
       );
       if (dto.parentId !== undefined) {
         const nodes = await tx.issue.findMany({
-          where: { repoId },
+          where: { repoId, deletedAt: null },
           select: { id: true, parentId: true, estimateMinutes: true },
         });
         validateHierarchy(nodes, existing.id, dto.parentId);
@@ -247,6 +256,7 @@ export class IssuesService {
           }),
           ...(dto.trackerId && { trackerId: dto.trackerId }),
           ...(dto.parentId !== undefined && { parentId: dto.parentId }),
+          ...(dto.teamId !== undefined && { teamId: dto.teamId }),
           status,
           state,
           closedAt: state === 'closed' ? (existing.closedAt ?? new Date()) : null,
@@ -263,12 +273,13 @@ export class IssuesService {
           },
         });
       if (compatibleChanged) await this.queue(tx, updated);
+      await this.notifications?.notifyIssueChange(existing, updated, user.id, tx);
       if (updated.title !== existing.title || updated.body !== existing.body)
         await tx.$executeRaw`UPDATE "Issue" SET embedding=NULL WHERE id=${existing.id}`;
       return updated;
     });
     const result = await this.get(user, repoId, issue.id);
-    this.realtime.emitIssueUpdated(repoId, result);
+    await this.publishGithub({ row: issue, created: false });
     this.embeddings.queueRepo(repoId);
     return result;
   }
@@ -292,13 +303,15 @@ export class IssuesService {
       if (role.role !== 'OWNER') throw new ForbiddenException('Chỉ Owner được cascade close');
       const issue = await this.find(tx, repoId, id);
       const nodes = await tx.issue.findMany({
-        where: { repoId },
+        where: { repoId, deletedAt: null },
         select: { id: true, parentId: true, estimateMinutes: true },
       });
       const ids = [issue.id, ...descendantIds(nodes, issue.id)];
       await tx.worklog.deleteMany({ where: { issueId: { in: ids } } });
       const updated: Issue[] = [];
-      for (const target of await tx.issue.findMany({ where: { id: { in: ids }, repoId } })) {
+      for (const target of await tx.issue.findMany({
+        where: { id: { in: ids }, repoId, deletedAt: null },
+      })) {
         const row = await tx.issue.update({
           where: { id: target.id },
           data: {
@@ -318,23 +331,24 @@ export class IssuesService {
             },
           });
         if (target.state !== 'closed') await this.queue(tx, row);
+        await this.notifications?.notifyIssueChange(target, row, user.id, tx);
         updated.push(row);
       }
       return updated;
     });
-    for (const row of rows)
-      this.realtime.emitIssueUpdated(repoId, {
-        ...toIssueDto(row),
-        ...estimateTotals(rows, row.id),
-      });
+    for (const row of rows) await this.publishGithub({ row, created: false });
     return {
       data: rows.map((row) => ({ ...toIssueDto(row), ...estimateTotals(rows, row.id) })),
       message: 'Đã đóng issue và toàn bộ sub-issue',
     };
   }
 
-  async backfill(user: User, repository: Pick<Repository, 'id' | 'owner' | 'name' | 'providerType'>) {
-    if(repository.providerType !== 'GITHUB' || !repository.owner) throw new BadRequestException('Project local không có GitHub');
+  async backfill(
+    user: User,
+    repository: Pick<Repository, 'id' | 'owner' | 'name' | 'providerType'>,
+  ) {
+    if (repository.providerType !== 'GITHUB' || !repository.owner)
+      throw new BadRequestException('Project local không có GitHub');
     const issues = await this.github.listIssues(user, repository.owner, repository.name);
     for (const gh of issues) await this.upsertGithub(repository.id, gh);
     this.embeddings.queueRepo(repository.id);
@@ -345,6 +359,7 @@ export class IssuesService {
     action: string,
     gh: GithubIssue,
     transaction?: Prisma.TransactionClient,
+    actorId: string | null = null,
   ) {
     if (gh.pull_request) return;
     // GitHub deletion/transfer must not erase local issue history or its hierarchy.
@@ -353,7 +368,11 @@ export class IssuesService {
       const issue = await db.issue.findUnique({
         where: { repoId_number: { repoId, number: gh.number } },
       });
-      if (issue && (!issue.githubUpdatedAt || new Date(gh.updated_at) >= issue.githubUpdatedAt)) {
+      if (
+        issue &&
+        !issue.deletedAt &&
+        (!issue.githubUpdatedAt || new Date(gh.updated_at) >= issue.githubUpdatedAt)
+      ) {
         const row = await db.issue.update({
           where: { id: issue.id },
           data: { syncStatus: 'NEEDS_ATTENTION' },
@@ -364,23 +383,27 @@ export class IssuesService {
       }
       return;
     }
-    return this.upsertGithub(repoId, gh, transaction);
+    return this.upsertGithub(repoId, gh, transaction, actorId, true);
   }
   private async upsertGithub(
     repoId: string,
     gh: GithubIssue,
     transaction?: Prisma.TransactionClient,
+    actorId: string | null = null,
+    notify = false,
   ) {
     const write = async (tx: Prisma.TransactionClient) => {
       await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${repoId} FOR UPDATE`;
       let existing = await tx.issue.findUnique({
         where: { repoId_number: { repoId, number: gh.number } },
       });
+      if (existing?.deletedAt) return null;
       // A CREATE webhook may arrive before the worker receives the POST response.
       // Bind it to the local issue, rather than importing a duplicate row/code.
       const localId = localIdFromBody(gh.body);
       if (!existing && localId) {
         const local = await tx.issue.findFirst({ where: { id: localId, repoId, githubId: null } });
+        if (local?.deletedAt) return null;
         if (local)
           existing = await tx.issue.update({
             where: { id: local.id },
@@ -445,6 +468,7 @@ export class IssuesService {
         });
       if (existing && (existing.title !== row.title || existing.body !== row.body))
         await tx.$executeRaw`UPDATE "Issue" SET embedding=NULL WHERE id=${row.id}`;
+      if (notify) await this.notifications?.notifyIssueChange(existing, row, actorId, tx);
       return { row, created: !existing };
     };
     const result = transaction
@@ -455,15 +479,22 @@ export class IssuesService {
   }
 
   async publishGithub(result: { row: Issue; created: boolean } | null | undefined) {
-    if (!result) return;
+    if (!result || result.row.deletedAt) return;
     const repoId = result.row.repoId;
-    const graph = await this.prisma.issue.findMany({
-      where: { repoId },
-      select: { id: true, parentId: true, estimateMinutes: true },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${repoId} FOR UPDATE`;
+      const row = await tx.issue.findFirst({
+        where: { id: result.row.id, repoId, deletedAt: null },
+      });
+      if (!row) return;
+      const graph = await tx.issue.findMany({
+        where: { repoId, deletedAt: null },
+        select: { id: true, parentId: true, estimateMinutes: true },
+      });
+      const dto = { ...toIssueDto(row), ...estimateTotals(graph, row.id) };
+      if (result.created) this.realtime.emitIssueCreated(repoId, dto);
+      else this.realtime.emitIssueUpdated(repoId, dto);
     });
-    const dto = { ...toIssueDto(result.row), ...estimateTotals(graph, result.row.id) };
-    if (result.created) this.realtime.emitIssueCreated(repoId, dto);
-    else this.realtime.emitIssueUpdated(repoId, dto);
     this.embeddings.queueRepo(repoId);
   }
 
@@ -486,6 +517,16 @@ export class IssuesService {
       ...(dto.estimateMinutes !== undefined && { estimateMinutes: dto.estimateMinutes }),
     };
   }
+  private async validateTeam(
+    tx: Prisma.TransactionClient,
+    repoId: string,
+    teamId: string | null | undefined,
+  ) {
+    if (teamId === undefined || teamId === null) return;
+    if (!(await tx.team.findFirst({ where: { id: teamId, repositoryId: repoId } })))
+      throw new BadRequestException('Team phải thuộc cùng Project với Issue');
+  }
+
   private async assignee(
     tx: Prisma.TransactionClient,
     repoId: string,
@@ -511,9 +552,9 @@ export class IssuesService {
     };
   }
   private async queue(tx: Prisma.TransactionClient, issue: Issue) {
-    const project = await tx.repository.findUniqueOrThrow({where:{id:issue.repoId}});
-    if(project.providerType === 'KANBANGIT') {
-      await tx.issue.update({where:{id:issue.id},data:{syncStatus:'SYNCED'}});
+    const project = await tx.repository.findUniqueOrThrow({ where: { id: issue.repoId } });
+    if (project.providerType === 'KANBANGIT') {
+      await tx.issue.update({ where: { id: issue.id }, data: { syncStatus: 'SYNCED' } });
       return;
     }
     await tx.issue.update({ where: { id: issue.id }, data: { syncVersion: { increment: 1 } } });
@@ -541,7 +582,8 @@ export class IssuesService {
       typeof id === 'number'
         ? await tx.issue.findUnique({ where: { repoId_number: { repoId, number: id } } })
         : await tx.issue.findFirst({ where: { id, repoId } });
-    if (!issue) throw new NotFoundException('Không tìm thấy issue trong repository');
+    if (!issue || issue.deletedAt)
+      throw new NotFoundException('Không tìm thấy issue trong repository');
     return issue;
   }
 }

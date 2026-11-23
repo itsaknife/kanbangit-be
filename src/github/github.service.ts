@@ -1,10 +1,21 @@
-import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ForbiddenException,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Octokit } from 'octokit';
 import type { Env } from '../config/env.js';
 import { IN_PROGRESS_LABEL_DEFINITION, STANDARD_LABELS } from '../common/constants/issues.js';
 import { decrypt } from '../common/utils/crypto.js';
-import type { User } from '../generated/prisma/client.js';
+import type { User, Repository } from '../generated/prisma/client.js';
+import {
+  invitationView,
+  type GithubInvitation,
+  type GithubInviteResult,
+} from './github-invitation.types.js';
 import type { GithubIssue, GithubRepo, GithubMember } from './github.types.js';
 
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -120,6 +131,78 @@ export class GithubService {
       ...members.filter((member) => member.githubUserId !== ownerMember.githubUserId),
       ownerMember,
     ];
+  }
+
+  private async invitationClient(user: User, project: Repository) {
+    if (project.providerType !== 'GITHUB' || !project.owner || !project.githubId)
+      throw new BadRequestException('Lời mời GitHub chỉ áp dụng cho Project GitHub đã kết nối');
+    const client = await this.client(user);
+    const { data } = await client.rest.repos.get({ owner: project.owner, repo: project.name });
+    if (String(data.id) !== String(project.githubId) || data.owner.type !== 'User')
+      throw new BadRequestException(
+        'Repository GitHub không khớp Project hoặc không phải repository cá nhân',
+      );
+    if (!data.permissions?.admin)
+      throw new ForbiddenException('Cần quyền quản trị repository trên GitHub để quản lý lời mời');
+    return { client, owner: project.owner, repo: project.name };
+  }
+
+  async listRepositoryInvitations(user: User, project: Repository): Promise<GithubInvitation[]> {
+    const { client, owner, repo } = await this.invitationClient(user, project);
+    const rows = await client.paginate(client.rest.repos.listInvitations, {
+      owner,
+      repo,
+      per_page: 100,
+    });
+    return rows.filter((row) => !row.expired).map(invitationView);
+  }
+
+  async inviteRepositoryCollaborator(
+    user: User,
+    project: Repository,
+    username: string,
+  ): Promise<GithubInviteResult> {
+    const { client, owner, repo } = await this.invitationClient(user, project);
+    const { data: target } = await client.rest.users.getByUsername({ username });
+    if (target.type !== 'User')
+      throw new BadRequestException('Chỉ có thể mời tài khoản GitHub cá nhân');
+    // Never use addCollaborator to update the permissions of an existing collaborator.
+    try {
+      await client.rest.repos.checkCollaborator({ owner, repo, username: target.login });
+      return { status: 'ALREADY_MEMBER', invitation: null };
+    } catch (error) {
+      if (!(error instanceof Error) || !('status' in error) || error.status !== 404) throw error;
+    }
+    const pending = await client.paginate(client.rest.repos.listInvitations, {
+      owner,
+      repo,
+      per_page: 100,
+    });
+    const existing = pending.find((row) => !row.expired && row.invitee?.id === target.id);
+    if (existing) return { status: 'INVITED', invitation: invitationView(existing) };
+    const response = await client.rest.repos.addCollaborator({
+      owner,
+      repo,
+      username: target.login,
+    });
+    return response.status === 201
+      ? { status: 'INVITED', invitation: invitationView(response.data) }
+      : { status: 'ALREADY_MEMBER', invitation: null };
+  }
+
+  async cancelRepositoryInvitation(user: User, project: Repository, invitationId: number) {
+    const { client, owner, repo } = await this.invitationClient(user, project);
+    const rows = await client.paginate(client.rest.repos.listInvitations, {
+      owner,
+      repo,
+      per_page: 100,
+    });
+    if (!rows.some((row) => row.id === invitationId && !row.expired))
+      throw new NotFoundException(
+        'Lời mời không còn chờ xử lý trong repository này; hãy tải lại danh sách',
+      );
+    await client.rest.repos.deleteInvitation({ owner, repo, invitation_id: invitationId });
+    return { id: invitationId };
   }
 
   /** Toàn bộ issue (đang mở và đã đóng) của repository, không gồm Pull Request. */

@@ -61,7 +61,8 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
   async drain() {
     const jobs = await this.prisma.syncJob.findMany({
       where: {
-        repository:{providerType:'GITHUB'},
+        issue: { deletedAt: null },
+        repository: { providerType: 'GITHUB' },
         OR: [
           { status: { in: ['PENDING', 'PROCESSING'] } },
           { status: 'RETRY_WAIT', nextRetryAt: { lte: new Date() } },
@@ -131,6 +132,18 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
         return null;
       const repository = await tx.repository.findUniqueOrThrow({ where: { id: job.repositoryId } });
       const issue = await tx.issue.findUniqueOrThrow({ where: { id: job.issueId } });
+      if (issue.deletedAt) {
+        await tx.syncJob.update({
+          where: { id },
+          data: {
+            status: 'FAILED',
+            processedAt: new Date(),
+            nextRetryAt: null,
+            lastError: 'Issue đã bị xóa trong KanbanGit',
+          },
+        });
+        return null;
+      }
       // retryCount counts automatic retries, excluding the initial attempt. Recovering a crashed
       // PROCESSING attempt reconciles CREATE first and does not consume another retry.
       const retryCount = job.retryCount + (job.status === 'RETRY_WAIT' ? 1 : 0);
@@ -152,7 +165,8 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
     if (!claim || !ownsLock()) return;
     const { job, issue, repository, user } = claim;
     try {
-      if (repository.providerType !== 'GITHUB' || !repository.owner) throw Object.assign(new Error('Invalid provider'), {status:422});
+      if (repository.providerType !== 'GITHUB' || !repository.owner)
+        throw Object.assign(new Error('Invalid provider'), { status: 422 });
       if (!user) throw Object.assign(new Error('No active connector'), { status: 403 });
       await this.github.requireWrite(user, repository.owner, repository.name);
       let number = issue.number;
@@ -228,6 +242,7 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
     const row = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${job.repositoryId} FOR UPDATE`;
       const current = await tx.issue.findUniqueOrThrow({ where: { id: snapshot.id } });
+      if (current.deletedAt) return null;
       // A deletion/transfer webhook may commit after the HTTP response, before this commit.
       if (current.syncStatus === 'NEEDS_ATTENTION') {
         await tx.syncJob.update({
@@ -264,13 +279,14 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
         },
       });
     });
-    await this.emit(row);
+    if (row) await this.emit(row);
   }
   private async fail(job: SyncJob, snapshot: Issue, error: unknown) {
     const failure = syncFailure(error);
     const row = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${job.repositoryId} FOR UPDATE`;
       const current = await tx.issue.findUniqueOrThrow({ where: { id: job.issueId } });
+      if (current.deletedAt) return null;
       const decision = retryDecision(
         job.retryCount,
         failure.temporary && current.syncStatus !== 'NEEDS_ATTENTION',
@@ -306,16 +322,25 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
         },
       });
     });
-    await this.emit(row);
+    if (row) await this.emit(row);
   }
   private async emit(row: Issue) {
-    const graph = await this.prisma.issue.findMany({
-      where: { repoId: row.repoId },
-      select: { id: true, parentId: true, estimateMinutes: true },
-    });
-    this.realtime.emitIssueUpdated(row.repoId, {
-      ...toIssueDto(row),
-      ...estimateTotals(graph, row.id),
+    if (row.deletedAt) return;
+    // Serialize publication with deletion so a stale update cannot follow issueDeleted.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${row.repoId} FOR UPDATE`;
+      const current = await tx.issue.findFirst({
+        where: { id: row.id, repoId: row.repoId, deletedAt: null },
+      });
+      if (!current) return;
+      const graph = await tx.issue.findMany({
+        where: { repoId: row.repoId, deletedAt: null },
+        select: { id: true, parentId: true, estimateMinutes: true },
+      });
+      this.realtime.emitIssueUpdated(row.repoId, {
+        ...toIssueDto(current),
+        ...estimateTotals(graph, row.id),
+      });
     });
   }
 }

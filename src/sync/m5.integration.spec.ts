@@ -383,7 +383,9 @@ describe.skipIf(process.env.RUN_M5_DB_TESTS !== '1')(
       expect(peak).toBeLessThanOrEqual(5);
       expect(github.createIssue).toHaveBeenCalledTimes(8);
       expect(await db.issue.count({ where: { syncStatus: 'SYNCED' } })).toBe(8);
-    });
+      // Remote PostgreSQL adds round trips for M7's deletion-safe publication locks.
+      // Keep the concurrency/idempotency assertions; allow the eight-issue fixture to finish.
+    }, 90000);
     it('batch retry includes NEEDS_ATTENTION only and isolates failures', async () => {
       const a = await create(),
         b = await create(),

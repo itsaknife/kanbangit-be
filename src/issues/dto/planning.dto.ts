@@ -7,6 +7,7 @@ export class PlanningDto {
   @IsOptional() @IsInt() @Min(0) @Max(5256000) estimateMinutes?: number | null;
   @IsOptional() @IsUUID() parentId?: string | null;
   @IsOptional() @IsUUID() assigneeId?: string | null;
+  @IsOptional() @IsUUID() teamId?: string | null;
   @IsOptional() @IsEnum(IssueStatus) status?: IssueStatus;
 }
 

@@ -3,13 +3,16 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import type { Prisma, RepositoryMember, User } from '../generated/prisma/client.js';
 import { CollaborationAccess } from '../collaboration/collaboration-access.service.js';
 import { mentionUserIds, validateAttachment, type UploadFile } from './comment.rules.js';
+import { enqueueNotification } from '../notifications/notification.delivery.js';
+import { attachmentStorageFile, attachmentStorageRoot } from './attachment-storage.js';
 
 const authorSelect = {
   id: true,
@@ -28,10 +31,18 @@ const include = {
   author: { select: authorSelect },
   attachments: { select: attachmentSelect, orderBy: { createdAt: 'asc' as const } },
 };
-const storageRoot = join(process.cwd(), 'uploads', 'attachments');
 @Injectable()
 export class CommentsService {
-  constructor(private readonly access: CollaborationAccess) {}
+  private readonly storageRoot: string;
+  constructor(
+    private readonly access: CollaborationAccess,
+    @Optional() config?: ConfigService,
+  ) {
+    this.storageRoot = attachmentStorageRoot(
+      config?.get<string>('ATTACHMENT_STORAGE_PATH') ?? process.env.ATTACHMENT_STORAGE_PATH,
+      config?.get<string>('NODE_ENV') ?? process.env.NODE_ENV,
+    );
+  }
   list(user: User, repoId: string, issueId: string) {
     return this.access.transaction(user, repoId, async (tx, viewer) => {
       await this.access.issue(tx, repoId, issueId);
@@ -120,8 +131,17 @@ export class CommentsService {
       });
       if (delivered) continue;
       await tx.commentMention.create({ data: { commentId, userId } });
-      await tx.notification.create({
-        data: { userId, repositoryId: repoId, issueId, commentId, type: 'MENTION' },
+      const issue = await tx.issue.findUniqueOrThrow({ where: { id: issueId } });
+      await enqueueNotification(tx, {
+        userId,
+        actorId: actor.id,
+        repositoryId: repoId,
+        issueId,
+        commentId,
+        type: 'MENTION',
+        eventKey: `mention:${commentId}:${userId}`,
+        title: `${issue.issueCode}: Bạn được nhắc đến`,
+        message: `${actor.displayName || actor.name || actor.login} đã nhắc đến bạn trong bình luận của ${issue.issueCode}: ${issue.title}.`,
       });
     }
   }
@@ -131,7 +151,7 @@ export class CommentsService {
     repoId: string,
     id: string,
   ) {
-    const row = await tx.comment.findFirst({ where: { id, issue: { repoId } } });
+    const row = await tx.comment.findFirst({ where: { id, issue: { repoId, deletedAt: null } } });
     if (!row) throw new NotFoundException('Không tìm thấy bình luận');
     if (!this.access.canManage(viewer, row.authorId))
       throw new ForbiddenException('Bạn không được sửa bình luận này');
@@ -156,8 +176,10 @@ export class CommentsService {
     try {
       return await this.access.transaction(user, repoId, async (tx, viewer) => {
         await this.editable(tx, viewer, repoId, commentId);
-        await mkdir(storageRoot, { recursive: true });
-        await writeFile(join(storageRoot, storageKey), file!.buffer, { flag: 'wx' });
+        await mkdir(this.storageRoot, { recursive: true });
+        await writeFile(attachmentStorageFile(this.storageRoot, storageKey), file!.buffer, {
+          flag: 'wx',
+        });
         return tx.attachment.create({
           data: { commentId, ...metadata, storageKey },
           select: attachmentSelect,
@@ -170,7 +192,9 @@ export class CommentsService {
   }
   async removeAttachment(user: User, repoId: string, id: string) {
     const key = await this.access.transaction(user, repoId, async (tx, viewer) => {
-      const row = await tx.attachment.findFirst({ where: { id, comment: { issue: { repoId } } } });
+      const row = await tx.attachment.findFirst({
+        where: { id, comment: { issue: { repoId, deletedAt: null } } },
+      });
       if (!row) throw new NotFoundException('Không tìm thấy tệp');
       await this.editable(tx, viewer, repoId, row.commentId);
       await tx.attachment.delete({ where: { id } });
@@ -181,10 +205,15 @@ export class CommentsService {
   }
   download(user: User, repoId: string, id: string) {
     return this.access.transaction(user, repoId, async (tx) => {
-      const row = await tx.attachment.findFirst({ where: { id, comment: { issue: { repoId } } } });
+      const row = await tx.attachment.findFirst({
+        where: { id, comment: { issue: { repoId, deletedAt: null } } },
+      });
       if (!row) throw new NotFoundException('Không tìm thấy tệp');
       try {
-        return { ...row, buffer: await readFile(join(storageRoot, row.storageKey)) };
+        return {
+          ...row,
+          buffer: await readFile(attachmentStorageFile(this.storageRoot, row.storageKey)),
+        };
       } catch {
         throw new NotFoundException('Tệp không còn trong bộ lưu trữ');
       }
@@ -192,7 +221,7 @@ export class CommentsService {
   }
   private async removeStored(key: string) {
     try {
-      await unlink(join(storageRoot, key));
+      await unlink(attachmentStorageFile(this.storageRoot, key));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
         console.warn('Không thể dọn tệp đính kèm đã bỏ tham chiếu');

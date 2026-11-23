@@ -5,11 +5,13 @@ import type { Env } from '../config/env.js';
 import type { GithubIssue } from '../github/github.types.js';
 import { IssuesService } from '../issues/issues.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { localIdFromBody } from '../sync/sync.rules.js';
 
 interface IssuesEventPayload {
   action: string;
   issue: GithubIssue;
   repository: { id: number };
+  sender?: { id?: number };
 }
 
 /** Nhận thay đổi từ GitHub (tạo, sửa, đóng, gắn nhãn, giao việc...) và cập nhật vào hệ thống. */
@@ -39,7 +41,7 @@ export class WebhooksService {
 
     if (!payload || typeof payload !== 'object')
       throw new BadRequestException('Webhook payload không hợp lệ');
-    const { action, issue, repository } = payload as IssuesEventPayload;
+    const { action, issue, repository, sender } = payload as IssuesEventPayload;
     if (
       !repository ||
       !Number.isSafeInteger(repository.id) ||
@@ -66,7 +68,39 @@ export class WebhooksService {
         await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${connected.id} FOR UPDATE`;
         if (await tx.webhookEvent.findUnique({ where: { githubDeliveryId: delivery } }))
           return null;
-        const applied = await this.issues.applyWebhook(connected.id, action, issue, tx);
+        const localId = localIdFromBody(issue.body);
+        const hidden = await tx.issue.findFirst({
+          where: {
+            repoId: connected.id,
+            deletedAt: { not: null },
+            OR: [
+              { githubId: BigInt(issue.id) },
+              { number: issue.number },
+              ...(localId ? [{ id: localId }] : []),
+            ],
+          },
+          select: { id: true },
+        });
+        const senderId = sender?.id;
+        const actor =
+          typeof senderId === 'number' && Number.isSafeInteger(senderId) && senderId > 0
+            ? await tx.user.findFirst({
+                where: {
+                  OR: [
+                    { githubId: BigInt(senderId) },
+                    {
+                      identities: {
+                        some: { provider: 'GITHUB', providerUserId: String(senderId) },
+                      },
+                    },
+                  ],
+                },
+                select: { id: true },
+              })
+            : null;
+        const applied = hidden
+          ? null
+          : await this.issues.applyWebhook(connected.id, action, issue, tx, actor?.id ?? null);
         await tx.webhookEvent.create({
           data: {
             repositoryId: connected.id,

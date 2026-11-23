@@ -61,8 +61,8 @@ function createFakePrisma() {
   const deliveries = new Map<string, unknown>();
   const key = (repoId: string, number: number) => `${repoId}#${number}`;
   const db = {
-    user: { findUnique: vi.fn(async () => user) },
-    authIdentity: {findMany:vi.fn(async()=>[])},
+    user: { findUnique: vi.fn(async () => user), findFirst: vi.fn(async () => user) },
+    authIdentity: { findMany: vi.fn(async () => []) },
     repositoryMember: {
       findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => ({ role: 'MEMBER', isActive: true, userId: user.id })),
@@ -100,17 +100,39 @@ function createFakePrisma() {
       findUniqueOrThrow: vi.fn(async () => ({ id: 'tracker', prefix: 'TASK', nextSequence: 2 })),
     },
     issue: {
+      findFirst: vi.fn(async ({ where }: any) => {
+        const matches = (row: Record<string, any>, filter: Record<string, any>): boolean =>
+          Object.entries(filter).every(([field, value]) => {
+            if (field === 'OR')
+              return value.some((branch: Record<string, any>) => matches(row, branch));
+            if (value === null) return row[field] == null;
+            if (typeof value === 'object' && value !== null && 'not' in value)
+              return value.not === null ? row[field] != null : row[field] !== value.not;
+            return row[field] === value;
+          });
+        return [...issues.values()].find((row) => matches(row, where)) ?? null;
+      }),
       findMany: vi.fn(async () => [...issues.values()]),
       count: vi.fn(async () => 2),
       create: vi.fn(async ({ data }: any) => {
-        const saved = { id: 'issue-id', syncStatus: 'SYNCED', ...data };
+        const saved = {
+          id: 'issue-id',
+          syncStatus: 'SYNCED',
+          syncVersion: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          deletedAt: null,
+          endDate: null,
+          assigneeId: null,
+          ...data,
+        };
         issues.set(key(data.repoId, data.number), saved);
         return saved;
       }),
       update: vi.fn(async ({ where, data }: any) => {
         const old = [...issues.values()].find((i) => i.id === where.id);
         if (!old) throw new Error('missing issue');
-        const saved = { ...old, ...data };
+        const saved = { ...old, ...data, updatedAt: new Date() };
         issues.set(key(saved.repoId, saved.number), saved);
         return saved;
       }),
@@ -130,6 +152,12 @@ function createFakePrisma() {
       groupBy: vi.fn(async () => [{ repoId: 100, _count: { _all: 2 } }]),
     },
     issueStatusHistory: { create: vi.fn(async ({ data }: any) => data) },
+    notificationEmailOutbox: { updateMany: vi.fn(async () => ({ count: 0 })) },
+    notificationPreference: { findUnique: vi.fn(async () => null) },
+    notification: {
+      createMany: vi.fn(async () => ({ count: 1 })),
+      findUniqueOrThrow: vi.fn(async () => ({ id: 'notification-id' })),
+    },
     webhookEvent: {
       findUnique: vi.fn(async ({ where }: any) => deliveries.get(where.githubDeliveryId) ?? null),
       create: vi.fn(async ({ data }: any) => {
@@ -389,7 +417,7 @@ describe('ứng dụng', () => {
         pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
       });
       expect(prisma.issue.findMany).toHaveBeenLastCalledWith({
-        where: { repoId },
+        where: { repoId, deletedAt: null },
         orderBy: { createdAt: 'desc' },
         skip: 0,
         take: 20,
@@ -492,6 +520,59 @@ describe('ứng dụng', () => {
         repository: { id: 555 },
       });
       expect(res.status).toBe(200);
+      expect(realtime.emitIssueCreated).not.toHaveBeenCalled();
+    });
+
+    it('does not update or publish a locally deleted issue from a later GitHub webhook', async () => {
+      const repoId = '10000000-0000-4000-8000-000000000100';
+      const hidden = await prisma.issue.create({
+        data: {
+          id: 'hidden-issue',
+          repoId,
+          number: 60,
+          githubId: 6000n,
+          deletedAt: new Date(),
+          title: 'Hidden issue',
+        },
+      });
+      prisma.issue.create.mockClear();
+      const res = await post('issues', {
+        action: 'edited',
+        repository: { id: 100 },
+        issue: githubIssue({ id: 6000, number: 60, title: 'Remote edit' }),
+      });
+      expect(res.status).toBe(200);
+      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(prisma.issue.create).not.toHaveBeenCalled();
+      expect(realtime.emitIssueCreated).not.toHaveBeenCalled();
+      expect(realtime.emitIssueUpdated).not.toHaveBeenCalled();
+      expect(hidden.title).toBe('Hidden issue');
+      expect(prisma.webhookEvent.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('recognizes an unbound deleted local issue by its stable sync marker', async () => {
+      await prisma.issue.create({
+        data: {
+          id: '10000000-0000-4000-8000-000000000061',
+          repoId: '10000000-0000-4000-8000-000000000100',
+          number: null,
+          githubId: null,
+          deletedAt: new Date(),
+        },
+      });
+      prisma.issue.create.mockClear();
+      const res = await post('issues', {
+        action: 'opened',
+        repository: { id: 100 },
+        issue: githubIssue({
+          id: 6100,
+          number: 61,
+          body: '<!-- kanbangit-sync:10000000-0000-4000-8000-000000000061 -->',
+        }),
+      });
+      expect(res.status).toBe(200);
+      expect(prisma.issue.update).not.toHaveBeenCalled();
+      expect(prisma.issue.create).not.toHaveBeenCalled();
       expect(realtime.emitIssueCreated).not.toHaveBeenCalled();
     });
   });

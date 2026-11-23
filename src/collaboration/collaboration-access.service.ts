@@ -30,7 +30,7 @@ export class CollaborationAccess {
     );
   }
   async issue(tx: Prisma.TransactionClient, repoId: string, issueId: string) {
-    const issue = await tx.issue.findFirst({ where: { id: issueId, repoId } });
+    const issue = await tx.issue.findFirst({ where: { id: issueId, repoId, deletedAt: null } });
     if (!issue) throw new NotFoundException('Không tìm thấy issue trong repository');
     return issue;
   }

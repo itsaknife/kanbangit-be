@@ -85,7 +85,7 @@ export class WeeklySummaryService {
     }
 
     const issues = await this.prisma.issue.findMany({
-      where: { repoId },
+      where: { repoId, deletedAt: null },
       orderBy: { number: 'asc' },
     });
     const inRange = (date: Date | null) => !!date && date >= range.startUtc && date < range.endUtc;

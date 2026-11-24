@@ -67,7 +67,20 @@ export function analytics(issues: AnalyticsIssue[], now = Date.now()) {
     },
   };
 }
-export function progressSeries(issues: AnalyticsIssue[], query: DashboardQuery, now = Date.now()) {
+export function progressTotals(issues: Pick<AnalyticsIssue, 'status'>[]) {
+  const completed = issues.filter((issue) => PROGRESS.has(issue.status)).length;
+  return {
+    total: issues.length,
+    completed,
+    percentage: issues.length ? (completed / issues.length) * 100 : 0,
+  };
+}
+
+export function progressSeries(
+  issues: Pick<AnalyticsIssue, 'createdAt' | 'status' | 'statusHistory'>[],
+  query: DashboardQuery,
+  now = Date.now(),
+) {
   const range = timeRange(
     query.progressPeriod ?? 'month',
     query.progressFrom,

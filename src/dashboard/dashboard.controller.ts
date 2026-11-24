@@ -43,17 +43,12 @@ export class DashboardController {
     @Query() query: DashboardQuery,
   ) {
     return (
-      await this.dashboard.getStats(
-        user,
-        id,
-        {
-          ...query,
-          progressPeriod: query.period ?? query.progressPeriod,
-          progressFrom: query.from ?? query.progressFrom,
-          progressTo: query.to ?? query.progressTo,
-        },
-        'owner',
-      )
+      await this.dashboard.getStats(user, id, {
+        ...query,
+        progressPeriod: query.period ?? query.progressPeriod,
+        progressFrom: query.from ?? query.progressFrom,
+        progressTo: query.to ?? query.progressTo,
+      })
     ).progress;
   }
   @Get('workload') async workload(

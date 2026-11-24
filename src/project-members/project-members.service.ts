@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
+  HttpException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -252,6 +253,79 @@ export class ProjectMembersService {
       throw new ServiceUnavailableException(
         'Không thể gửi email lời mời; vui lòng tạo lời mời mới để thử lại',
       );
+    }
+    return invitation;
+  }
+
+  async resend(user: User, projectId: string, invitationId: string) {
+    const token = randomBytes(32).toString('hex');
+    const tokenHash = hashToken(token);
+    const prepared = await this.transaction(projectId, async (tx, project) => {
+      await this.owner(tx, user, projectId);
+      if (!this.mail.configured)
+        throw new ServiceUnavailableException('Chưa cấu hình dịch vụ gửi email lời mời');
+      const previous = await tx.projectInvitation.findFirst({
+        where: { id: invitationId, projectId },
+      });
+      if (!previous) throw new NotFoundException('Không tìm thấy lời mời');
+      if (previous.status !== 'PENDING' || +previous.expiresAt <= Date.now())
+        throw new ConflictException('Chỉ gửi lại lời mời đang chờ và chưa hết hạn');
+      if (Date.now() - +previous.updatedAt < 60000)
+        throw new HttpException('Vui lòng chờ 60 giây giữa các lần gửi lời mời', 429);
+      const member = await tx.repositoryMember.findFirst({
+        where: {
+          repositoryId: projectId,
+          isActive: true,
+          user: {
+            identities: {
+              some: { email: { equals: previous.email, mode: 'insensitive' }, emailVerified: true },
+            },
+          },
+        },
+      });
+      if (member)
+        throw new ConflictException('Email thuộc về thành viên đang hoạt động trong Project');
+      const invitation = await tx.projectInvitation.update({
+        where: { id: previous.id },
+        data: { tokenHash, expiresAt: new Date(Date.now() + 7 * 86400000), invitedById: user.id },
+        select: invitationSelect,
+      });
+      return { previous, invitation, projectName: project.displayName ?? project.name };
+    });
+    const { invitation, previous, projectName } = prepared;
+    const url = new URL(
+      `/invitations/${projectId}/${invitation.id}`,
+      this.config.get('FRONTEND_URL', { infer: true }),
+    );
+    url.hash = `token=${token}`;
+    try {
+      const message = invitationEmail({
+        projectName,
+        inviterName: user.displayName || user.name || user.login,
+        url: url.href,
+        expiresAt: invitation.expiresAt,
+      });
+      await this.mail.send(
+        invitation.email,
+        'Lời mời tham gia Project KanbanGit',
+        message.text,
+        `project-invitation:${invitation.id}:${tokenHash}`,
+        message.html,
+      );
+    } catch {
+      // Do not overwrite a later resend, revocation or acceptance while delivery was in flight.
+      await this.transaction(projectId, async (tx) =>
+        tx.projectInvitation.updateMany({
+          where: { id: invitationId, projectId, status: 'PENDING', tokenHash },
+          data: {
+            tokenHash: previous.tokenHash,
+            expiresAt: previous.expiresAt,
+            updatedAt: previous.updatedAt,
+            invitedById: previous.invitedById,
+          },
+        }),
+      );
+      throw new ServiceUnavailableException('Không thể gửi lại lời mời; vui lòng thử lại');
     }
     return invitation;
   }

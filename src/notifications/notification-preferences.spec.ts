@@ -31,7 +31,14 @@ describe('notification preferences', () => {
   it('returns all defaults for an active member before any preference has been stored', async () => {
     const { controller, access } = fixture();
     expect(await controller.get(user, 'project')).toEqual({
-      ...preferenceDefaults,
+      assignment: true,
+      mention: true,
+      status: true,
+      deadline: true,
+      emailAssignment: false,
+      emailMention: false,
+      emailStatus: false,
+      emailDeadline: false,
       projectId: 'project',
     });
     expect(access.transaction).toHaveBeenCalledWith(user, 'project', expect.any(Function));
@@ -45,8 +52,22 @@ describe('notification preferences', () => {
     } as NotificationPreferencesDto);
     expect(tx.notificationPreference.upsert).toHaveBeenCalledWith({
       where: { userId_repositoryId: { userId: 'user', repositoryId: 'project' } },
-      create: { userId: 'user', repositoryId: 'project', emailMention: false },
+      create: {
+        userId: 'user',
+        repositoryId: 'project',
+        ...preferenceDefaults,
+        emailMention: false,
+      },
       update: { emailMention: false },
+    });
+  });
+  it('allows explicit email opt-in without enabling other categories or changing other projects', async () => {
+    const { controller, tx } = fixture();
+    await controller.update(user, 'project', { emailStatus: true });
+    expect(tx.notificationPreference.upsert).toHaveBeenCalledWith({
+      where: { userId_repositoryId: { userId: 'user', repositoryId: 'project' } },
+      create: { userId: 'user', repositoryId: 'project', ...preferenceDefaults, emailStatus: true },
+      update: { emailStatus: true },
     });
   });
   it('denies nonmembers through the shared locked membership check', async () => {

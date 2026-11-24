@@ -84,6 +84,15 @@ export class ProjectMembersController {
     return this.members.accept(user, projectId, invitationId, dto.token);
   }
 
+  @Post('invitations/:invitationId/resend')
+  resend(
+    @CurrentUser() user: User,
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+  ) {
+    return this.members.resend(user, projectId, invitationId);
+  }
+
   @Delete('invitations/:invitationId')
   revoke(
     @CurrentUser() user: User,

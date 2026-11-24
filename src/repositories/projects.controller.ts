@@ -99,7 +99,7 @@ export class ProjectsController {
     @Param('repoId', ParseUUIDPipe) id: string,
     @Body() dto: TransferOwnerDto,
   ) {
-    return this.repositories.transferOwner(u, id, dto.memberId);
+    return this.repositories.transferOwner(u, id, dto.memberId, dto.confirmation);
   }
 }
 @Controller('github/projects')

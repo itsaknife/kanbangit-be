@@ -289,7 +289,14 @@ describe.skipIf(process.env.RUN_M2_DB_TESTS !== '1')(
       await expect(prisma.$transaction((tx) => allocateIssueCode(tx, repoId))).rejects.toThrow();
     });
     it('transfers ownership atomically and removes former Owner privileges', async () => {
-      await expect(repositories.transferOwner(owner, repoId, randomUUID())).rejects.toThrow();
+      const project = await prisma.repository.findUniqueOrThrow({ where: { id: repoId } });
+      const confirmation = project.displayName ?? project.fullName;
+      await expect(
+        repositories.transferOwner(owner, repoId, randomUUID(), confirmation),
+      ).rejects.toThrow();
+      await expect(
+        repositories.transferOwner(owner, repoId, owner.id, 'wrong name'),
+      ).rejects.toThrow();
       await expect(access.requireConnectedOwner(owner, repoId)).resolves.toHaveProperty(
         'member.role',
         'OWNER',
@@ -299,7 +306,10 @@ describe.skipIf(process.env.RUN_M2_DB_TESTS !== '1')(
           repositoryId_githubUserId: { repositoryId: repoId, githubUserId: member.githubId! },
         },
       });
-      await repositories.transferOwner(owner, repoId, target.id);
+      await repositories.transferOwner(owner, repoId, target.id, confirmation);
+      expect(
+        (await prisma.repository.findUniqueOrThrow({ where: { id: repoId } })).connectedById,
+      ).toBe(member.id);
       await expect(access.requireConnectedOwner(owner, repoId)).rejects.toThrow();
       await expect(access.requireConnectedOwner(member, repoId)).resolves.toHaveProperty(
         'member.role',

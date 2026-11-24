@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { User } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { isDeletedAccount } from './deleted-account.js';
 
 /** Tạo và đọc phiên đăng nhập (JWT lưu trong cookie). Dùng chung cho HTTP và Socket.io. */
 @Injectable()
@@ -21,7 +22,8 @@ export class SessionService {
     try {
       const payload = await this.jwt.verifyAsync<{ sub: string }>(token);
       if (typeof payload.sub !== 'string') return null;
-      return await this.prisma.user.findUnique({ where: { id: payload.sub } });
+      const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+      return user && !isDeletedAccount(user) ? user : null;
     } catch {
       return null;
     }

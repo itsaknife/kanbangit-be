@@ -10,4 +10,5 @@ export class ImportRepositoryDto {
 }
 export class TransferOwnerDto {
   @IsUUID() memberId!: string;
+  @IsString() @Length(1, 200) confirmation!: string;
 }

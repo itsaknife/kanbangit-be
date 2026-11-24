@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { DEFAULT_TRACKERS } from './default-trackers.js';
 import type { CreateRepositoryDto } from './dto/create-repository.dto.js';
 import { MembersService } from './members.service.js';
+import { isDeletedAccount } from '../auth/deleted-account.js';
 @Injectable()
 export class RepositoriesService {
   async rename(user: User, repoId: string, name: string) {
@@ -187,12 +188,22 @@ export class RepositoriesService {
       throw new BadRequestException('Project local không đồng bộ GitHub');
     return this.members.sync(user, connected);
   }
-  async transferOwner(user: User, repoId: string, memberId: string) {
+  async transferOwner(user: User, repoId: string, memberId: string, confirmation: string) {
     await this.access.ownerTransaction(user, repoId, async (tx) => {
+      const project = await tx.repository.findUniqueOrThrow({ where: { id: repoId } });
+      if (confirmation !== (project.displayName ?? project.fullName))
+        throw new BadRequestException('Tên xác nhận không khớp với Project');
       const target = await tx.repositoryMember.findFirst({
-        where: { id: memberId, repositoryId: repoId, isActive: true, userId: { not: null } },
+        where: {
+          id: memberId,
+          repositoryId: repoId,
+          role: 'MEMBER',
+          isActive: true,
+          userId: { not: user.id },
+        },
+        include: { user: true },
       });
-      if (!target)
+      if (!target?.user || target.userId === user.id || isDeletedAccount(target.user))
         throw new BadRequestException(
           'Owner mới phải là thành viên đang hoạt động và đã đăng nhập KanbanGit',
         );
@@ -201,6 +212,10 @@ export class RepositoriesService {
         data: { role: 'MEMBER' },
       });
       await tx.repositoryMember.update({ where: { id: target.id }, data: { role: 'OWNER' } });
+      await tx.repository.update({
+        where: { id: repoId },
+        data: { connectedById: target.user.id },
+      });
     });
     return { message: 'Đã chuyển quyền Owner' };
   }

@@ -7,10 +7,10 @@ export const preferenceDefaults = {
   mention: true,
   status: true,
   deadline: true,
-  emailAssignment: true,
-  emailMention: true,
-  emailStatus: true,
-  emailDeadline: true,
+  emailAssignment: false,
+  emailMention: false,
+  emailStatus: false,
+  emailDeadline: false,
 };
 const keys = {
   ASSIGNMENT: ['assignment', 'emailAssignment'],
@@ -20,7 +20,14 @@ const keys = {
 } as const;
 export function channels(type: NotificationType, prefs: NotificationPreference | null) {
   const [inApp, email] = keys[type];
-  return { inApp: prefs?.[inApp] ?? true, email: prefs?.[email] ?? true };
+  return { inApp: prefs?.[inApp] ?? true, email: prefs?.[email] ?? false };
+}
+export function unassignedDeadlineBroadcast(
+  type: string,
+  assigneeId: string | null | undefined,
+  eventKey: string | null | undefined,
+) {
+  return type === 'DEADLINE' && !assigneeId && /:(PREVIOUS_DAY|DUE)(?::|$)/.test(eventKey ?? '');
 }
 export function deadlineTerminal(status: IssueStatus) {
   return ['done', 'verified', 'closed', 'rejected', 'canceled'].includes(status);

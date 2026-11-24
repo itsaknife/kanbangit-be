@@ -44,7 +44,7 @@ export class RepositoriesController {
     @Param('repoId', ParseUUIDPipe) repoId: string,
     @Body() dto: TransferOwnerDto,
   ) {
-    return this.repositories.transferOwner(user, repoId, dto.memberId);
+    return this.repositories.transferOwner(user, repoId, dto.memberId, dto.confirmation);
   }
 
   @Get(':repoId/members')

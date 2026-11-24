@@ -266,7 +266,10 @@ describe.skipIf(process.env.RUN_M6_DB_TESTS !== '1')(
         (await issues.update(member, projectId, issueId, { title: 'Member updated' })).title,
       ).toBe('Member updated');
       await expect(
-        projects.owner(member, projectId, { memberId: membership.id }),
+        projects.owner(member, projectId, {
+          memberId: membership.id,
+          confirmation: 'Local',
+        }),
       ).rejects.toThrow();
       await db.repositoryMember.update({ where: { id: membership.id }, data: { isActive: false } });
       await expect(issues.get(member, projectId, issueId)).rejects.toThrow();

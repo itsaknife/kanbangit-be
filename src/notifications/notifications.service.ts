@@ -2,7 +2,12 @@ import { Injectable } from '@nestjs/common';
 import type { Issue, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { enqueueNotification } from './notification.delivery.js';
-import { deadlineStage, deadlineTerminal, type NotificationType } from './notification.rules.js';
+import {
+  deadlineStage,
+  deadlineTerminal,
+  unassignedDeadlineBroadcast,
+  type NotificationType,
+} from './notification.rules.js';
 
 const statusNames = {
   todo: 'Cần làm',
@@ -92,12 +97,13 @@ export class NotificationsService {
     key: string,
     message: string,
   ) {
+    if (!issue.assigneeId && !unassignedDeadlineBroadcast(type, issue.assigneeId, key)) return;
     const members = await tx.repositoryMember.findMany({
       where: {
         repositoryId: issue.repoId,
         isActive: true,
         userId: { not: null },
-        OR: [{ role: 'OWNER' }, ...(issue.assigneeId ? [{ id: issue.assigneeId }] : [])],
+        ...(issue.assigneeId ? { id: issue.assigneeId } : {}),
       },
     });
     for (const userId of new Set(

@@ -9,6 +9,7 @@ import {
   channels,
   deadlineTerminal,
   NOTIFICATION_TYPES,
+  unassignedDeadlineBroadcast,
   type NotificationType,
 } from './notification.rules.js';
 
@@ -130,7 +131,7 @@ export class NotificationWorker implements OnModuleInit, OnModuleDestroy {
       const recipientAllowed =
         !isGroup ||
         type === 'MENTION' ||
-        member?.role === 'OWNER' ||
+        unassignedDeadlineBroadcast(type, issue?.assigneeId, notification.eventKey) ||
         member?.id === issue?.assigneeId;
       const staleDeadline =
         type === 'DEADLINE' &&

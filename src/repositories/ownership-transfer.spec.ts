@@ -1,0 +1,261 @@
+import 'reflect-metadata';
+import { describe, it, expect, vi } from 'vitest';
+import { Test } from '@nestjs/testing';
+import { ValidationPipe, type ExecutionContext } from '@nestjs/common';
+import request from 'supertest';
+import { RepositoriesService } from './repositories.service.js';
+import { RepositoriesController } from './repositories.controller.js';
+import { ProjectsController } from './projects.controller.js';
+import { AccessService } from '../access/access.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
+import type { User } from '../generated/prisma/client.js';
+
+const projectId = '11111111-1111-4111-8111-111111111111';
+const targetId = '22222222-2222-4222-8222-222222222222';
+const actor = { id: 'owner', login: 'owner' } as User;
+function fixture(providerType = 'KANBANGIT') {
+  const project = {
+    id: projectId,
+    providerType,
+    displayName: 'Internal name' as string | null,
+    fullName: 'owner/repo',
+    connectedById: 'owner',
+  };
+  const people = [
+    {
+      id: 'owner-member',
+      repositoryId: projectId,
+      userId: 'owner' as string | null,
+      role: 'OWNER',
+      isActive: true,
+      user: { id: 'owner', login: 'owner' } as { id: string; login: string } | null,
+    },
+    {
+      id: targetId,
+      repositoryId: projectId,
+      userId: 'successor',
+      role: 'MEMBER',
+      isActive: true,
+      user: { id: 'successor', login: 'successor' },
+    },
+  ];
+  const tx = {
+    $queryRaw: vi.fn(async () => [{ id: projectId }]),
+    repository: {
+      findUniqueOrThrow: vi.fn(async () => project),
+      update: vi.fn(async ({ data }) => Object.assign(project, data)),
+    },
+    repositoryMember: {
+      findUnique: vi.fn(
+        async ({ where }) =>
+          people.find(
+            (member) =>
+              member.repositoryId === where.repositoryId_userId.repositoryId &&
+              member.userId === where.repositoryId_userId.userId,
+          ) ?? null,
+      ),
+      findFirst: vi.fn(
+        async ({ where }) =>
+          people.find(
+            (member) =>
+              member.id === where.id &&
+              member.repositoryId === where.repositoryId &&
+              member.isActive &&
+              member.role === where.role &&
+              member.userId !== null &&
+              member.userId !== where.userId.not,
+          ) ?? null,
+      ),
+      updateMany: vi.fn(async () => {
+        people
+          .filter((member) => member.role === 'OWNER')
+          .forEach((member) => {
+            member.role = 'MEMBER';
+          });
+      }),
+      update: vi.fn(async ({ where, data }) =>
+        Object.assign(
+          people.find((member) => member.id === where.id)!,
+          data,
+        ),
+      ),
+    },
+  };
+  const prisma = {
+    $transaction: vi.fn(async (operation) => {
+      const snapshot = people.map((member) => member.role),
+        connector = project.connectedById;
+      try {
+        return await operation(tx);
+      } catch (error) {
+        people.forEach((member, index) => {
+          member.role = snapshot[index];
+        });
+        project.connectedById = connector;
+        throw error;
+      }
+    }),
+  };
+  const github = { transfer: vi.fn() };
+  const access = new AccessService(github as never, prisma as unknown as PrismaService);
+  const service = new RepositoriesService(
+    prisma as unknown as PrismaService,
+    github as never,
+    access,
+    {} as never,
+    {} as never,
+  );
+  return { project, people, tx, prisma, service, github };
+}
+
+describe('M8 ownership transfer confirmation', () => {
+  it.each(['', 'owner/repo', 'internal name', 'Internal name ', undefined])(
+    'rejects mismatched or missing confirmation %s before role writes',
+    async (confirmation) => {
+      const f = fixture();
+      await expect(
+        f.service.transferOwner(actor, projectId, targetId, confirmation as string),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(f.tx.repositoryMember.updateMany).not.toHaveBeenCalled();
+      expect(f.tx.repository.update).not.toHaveBeenCalled();
+      expect(f.tx.$queryRaw).toHaveBeenCalled();
+    },
+  );
+  it.each(['KANBANGIT', 'GITHUB'])(
+    'transfers only internal ownership and connector atomically for %s',
+    async (provider) => {
+      const f = fixture(provider);
+      await expect(
+        f.service.transferOwner(actor, projectId, targetId, 'Internal name'),
+      ).resolves.toHaveProperty('message');
+      expect(f.people.map((member) => member.role)).toEqual(['MEMBER', 'OWNER']);
+      expect(f.project.connectedById).toBe('successor');
+      expect(f.github.transfer).not.toHaveBeenCalled();
+      await expect(
+        f.service.transferOwner(actor, projectId, targetId, 'Internal name'),
+      ).rejects.toMatchObject({ status: 403 });
+    },
+  );
+  it('uses fullName only when displayName is null and rejects a stale project name', async () => {
+    const f = fixture();
+    f.project.displayName = 'Renamed';
+    await expect(
+      f.service.transferOwner(actor, projectId, targetId, 'Internal name'),
+    ).rejects.toMatchObject({ status: 400 });
+    f.project.displayName = null;
+    await f.service.transferOwner(actor, projectId, targetId, 'owner/repo');
+    expect(f.people[1].role).toBe('OWNER');
+  });
+  it.each(['self', 'inactive', 'unlinked', 'other-project', 'owner', 'deleted'])(
+    'rejects an invalid successor: %s',
+    async (reason) => {
+      const f = fixture(),
+        target = f.people[1];
+      if (reason === 'inactive') target.isActive = false;
+      if (reason === 'unlinked') {
+        target.userId = null;
+        target.user = null;
+      }
+      if (reason === 'other-project') target.repositoryId = 'other';
+      if (reason === 'owner') target.role = 'OWNER';
+      if (reason === 'deleted') target.user!.login = 'deleted-successor';
+      await expect(
+        f.service.transferOwner(
+          actor,
+          projectId,
+          reason === 'self' ? 'owner-member' : targetId,
+          'Internal name',
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(f.tx.repositoryMember.updateMany).not.toHaveBeenCalled();
+    },
+  );
+  it.each(['member', 'inactive', 'nonmember'])(
+    'requires the actor to be an active Owner: %s',
+    async (reason) => {
+      const f = fixture();
+      if (reason === 'member') f.people[0].role = 'MEMBER';
+      if (reason === 'inactive') f.people[0].isActive = false;
+      await expect(
+        f.service.transferOwner(
+          reason === 'nonmember' ? ({ id: 'stranger' } as User) : actor,
+          projectId,
+          targetId,
+          'Internal name',
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(f.tx.repositoryMember.updateMany).not.toHaveBeenCalled();
+    },
+  );
+  it('propagates failures inside the transaction without committing changed roles', async () => {
+    const f = fixture();
+    f.tx.repository.update.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(
+      f.service.transferOwner(actor, projectId, targetId, 'Internal name'),
+    ).rejects.toThrow('database unavailable');
+    expect(f.people.map((member) => member.role)).toEqual(['OWNER', 'MEMBER']);
+    expect(f.project.connectedById).toBe('owner');
+  });
+  it.each(['/projects', '/repositories'])(
+    'requires authentication, UUIDs and confirmation on %s',
+    async (base) => {
+      const f = fixture();
+      const module = await Test.createTestingModule({
+        controllers: [ProjectsController, RepositoriesController],
+        providers: [
+          { provide: RepositoriesService, useValue: f.service },
+          { provide: PrismaService, useValue: f.prisma },
+        ],
+      })
+        .overrideGuard(JwtAuthGuard)
+        .useValue({
+          canActivate(context: ExecutionContext) {
+            const req = context.switchToHttp().getRequest();
+            req.user = actor;
+            return req.headers.authorization === 'owner';
+          },
+        })
+        .compile();
+      const app = module.createNestApplication();
+      app.useGlobalPipes(
+        new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+      );
+      await app.init();
+      try {
+        const api = request(app.getHttpServer()),
+          url = `${base}/${projectId}/owner`;
+        expect(
+          (await api.patch(url).send({ memberId: targetId, confirmation: 'Internal name' })).status,
+        ).toBe(403);
+        for (const body of [
+          { memberId: targetId },
+          { memberId: targetId, confirmation: 123 },
+          { memberId: 'bad', confirmation: 'Internal name' },
+          { memberId: targetId, confirmation: 'wrong' },
+        ])
+          expect((await api.patch(url).set('Authorization', 'owner').send(body)).status).toBe(400);
+        expect(
+          (
+            await api
+              .patch(`${base}/bad/owner`)
+              .set('Authorization', 'owner')
+              .send({ memberId: targetId, confirmation: 'Internal name' })
+          ).status,
+        ).toBe(400);
+        expect(f.tx.repositoryMember.updateMany).not.toHaveBeenCalled();
+        expect(
+          (
+            await api
+              .patch(url)
+              .set('Authorization', 'owner')
+              .send({ memberId: targetId, confirmation: 'Internal name' })
+          ).status,
+        ).toBe(200);
+        expect(f.project.connectedById).toBe('successor');
+      } finally {
+        await app.close();
+      }
+    },
+  );
+});

@@ -1,4 +1,5 @@
-import { Logger } from '@nestjs/common';
+import { Logger, type OnModuleDestroy } from '@nestjs/common';
+import { accountSessionEvents } from '../auth/account-session.events.js';
 import {
   ConnectedSocket,
   MessageBody,
@@ -29,11 +30,19 @@ function readCookie(header: string | undefined, name: string): string | undefine
  * Mỗi repository là một "phòng" (room); chỉ người có quyền với repository mới vào được phòng.
  */
 @WebSocketGateway()
-export class RealtimeGateway implements OnGatewayInit {
+export class RealtimeGateway implements OnGatewayInit, OnModuleDestroy {
   private readonly logger = new Logger(RealtimeGateway.name);
 
   @WebSocketServer()
   private server!: Server;
+  private readonly disconnectDeleted = (id: string) => {
+    for (const socket of this.server.sockets.sockets.values()) {
+      if ((socket.data.user as User | undefined)?.id === id) socket.disconnect(true);
+    }
+  };
+  onModuleDestroy() {
+    accountSessionEvents.off('deleted', this.disconnectDeleted);
+  }
 
   constructor(
     private readonly session: SessionService,
@@ -42,6 +51,8 @@ export class RealtimeGateway implements OnGatewayInit {
 
   /** Chặn kết nối của người chưa đăng nhập (đọc cookie phiên giống như HTTP). */
   afterInit(server: Server): void {
+    this.server = server;
+    accountSessionEvents.on('deleted', this.disconnectDeleted);
     server.use(async (socket, next) => {
       const token = readCookie(socket.handshake.headers.cookie, SESSION_COOKIE);
       const user = await this.session.verify(token);

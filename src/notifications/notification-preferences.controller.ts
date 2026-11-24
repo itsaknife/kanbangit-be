@@ -45,7 +45,7 @@ export class NotificationPreferencesController {
     return this.access.transaction(user, projectId, async (tx) => {
       const row = await tx.notificationPreference.upsert({
         where: { userId_repositoryId: { userId: user.id, repositoryId: projectId } },
-        create: { userId: user.id, repositoryId: projectId, ...data },
+        create: { userId: user.id, repositoryId: projectId, ...preferenceDefaults, ...data },
         update: data,
       });
       return { ...row, projectId };

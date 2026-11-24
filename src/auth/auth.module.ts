@@ -10,6 +10,8 @@ import { AuthService } from './auth.service.js';
 import { SessionService } from './session.service.js';
 import { GithubModule } from '../github/github.module.js';
 import { AvatarFilesController, ProfileController } from './profile.controller.js';
+import { AccountDeletionController } from './account-deletion.controller.js';
+import { AccountDeletionService } from './account-deletion.service.js';
 
 @Module({
   imports: [
@@ -22,8 +24,14 @@ import { AvatarFilesController, ProfileController } from './profile.controller.j
       }),
     }),
   ],
-  controllers: [ProjectAuthController, IdentitiesController, ProfileController, AvatarFilesController],
-  providers: [IdentityService, AuthService, SessionService, JwtAuthGuard],
+  controllers: [
+    ProjectAuthController,
+    IdentitiesController,
+    ProfileController,
+    AvatarFilesController,
+    AccountDeletionController,
+  ],
+  providers: [IdentityService, AuthService, SessionService, JwtAuthGuard, AccountDeletionService],
   exports: [SessionService, JwtAuthGuard],
 })
 export class AuthModule {}

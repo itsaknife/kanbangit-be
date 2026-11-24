@@ -289,7 +289,7 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
       ).toMatchObject({ changedById: legacy.member });
     });
 
-    it('persists preferences independently per project and user, with email enabled by default', async () => {
+    it('persists preferences independently per project and user, with email disabled by default', async () => {
       const f = await fixture(),
         other = await fixture();
       expect(await preferences.get(f.member, f.project.id)).toMatchObject({
@@ -297,21 +297,21 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
         mention: true,
         status: true,
         deadline: true,
-        emailAssignment: true,
-        emailMention: true,
-        emailStatus: true,
-        emailDeadline: true,
+        emailAssignment: false,
+        emailMention: false,
+        emailStatus: false,
+        emailDeadline: false,
       });
       await preferences.update(f.member, f.project.id, { assignment: false, emailStatus: false });
       expect(await preferences.get(f.member, f.project.id)).toMatchObject({
         assignment: false,
         emailStatus: false,
-        emailAssignment: true,
+        emailAssignment: false,
         mention: true,
       });
       expect(await preferences.get(f.owner, f.project.id)).toMatchObject({
         assignment: true,
-        emailStatus: true,
+        emailStatus: false,
       });
       await expect(
         preferences.update(f.member, other.project.id, { emailDeadline: false }),
@@ -321,7 +321,11 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
 
     it('creates durable assignment/status events through issue writes, suppresses the actor and honors channels', async () => {
       const f = await fixture();
-      await preferences.update(f.member, f.project.id, { assignment: false, emailStatus: false });
+      await preferences.update(f.member, f.project.id, {
+        assignment: false,
+        emailAssignment: true,
+        emailStatus: false,
+      });
       const issue = await issues.create(f.owner, f.project.id, {
         title: 'Notify assignee',
         trackerId: f.tracker.id,
@@ -423,6 +427,7 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
 
     it('schedules at 08:00 Vietnam, once per deadline stage, retains Paused and cancels terminal deadlines', async () => {
       const f = await fixture();
+      await preferences.update(f.member, f.project.id, { emailDeadline: true });
       const issue = await issues.create(f.owner, f.project.id, {
         title: 'Deadline',
         trackerId: f.tracker.id,
@@ -434,21 +439,22 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
       expect(await db.notification.count({ where })).toBe(0);
       await notifications.scheduleDeadlines(new Date('2026-10-01T01:00:00Z'));
       await notifications.scheduleDeadlines(new Date('2026-10-01T02:00:00Z'));
-      expect(await db.notification.count({ where })).toBe(2);
+      expect(await db.notification.count({ where })).toBe(1);
       await issues.update(f.owner, f.project.id, issue.id, { status: 'paused' });
       expect(
         await db.notificationEmailOutbox.count({
           where: { notification: where, status: 'PENDING' },
         }),
-      ).toBe(2);
+      ).toBe(1);
       await notifications.scheduleDeadlines(new Date('2026-10-02T01:00:00Z'));
       await notifications.scheduleDeadlines(new Date('2026-10-03T01:00:00Z'));
       await notifications.scheduleDeadlines(new Date('2026-10-04T01:00:00Z'));
-      expect(await db.notification.count({ where })).toBe(6);
+      expect(await db.notification.count({ where })).toBe(3);
       for (const status of ['done', 'verified', 'closed', 'rejected', 'canceled'] as const) {
         const terminal = await issues.create(f.owner, f.project.id, {
           title: status,
           trackerId: f.tracker.id,
+          assigneeId: f.membership.id,
           endDate: '2026-10-02',
         });
         await notifications.scheduleDeadlines(new Date('2026-10-01T01:00:00Z'));

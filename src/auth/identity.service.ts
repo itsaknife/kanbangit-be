@@ -194,6 +194,11 @@ export class IdentityService {
           });
           userId = user.id;
         }
+        // Serialize identity linking/login against account deletion, including in-flight OAuth.
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
+        const account = await tx.user.findUniqueOrThrow({ where: { id: userId } });
+        if (account.login === `deleted-${account.id}`)
+          throw new ConflictException('ACCOUNT_LINK_REQUIRED');
         const occupied = await tx.authIdentity.findUnique({
           where: { userId_provider: { userId, provider: a.provider } },
         });

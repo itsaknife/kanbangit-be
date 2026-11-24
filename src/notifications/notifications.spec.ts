@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { Issue, Prisma, NotificationPreference } from '../generated/prisma/client.js';
+import type { Issue, Prisma, NotificationPreference, User } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { MailService } from '../mail/mail.service.js';
 import type { ConfigService } from '@nestjs/config';
@@ -8,6 +8,7 @@ import { enqueueNotification, type NotificationEvent } from './notification.deli
 import { channels, deadlineStage, deadlineTerminal } from './notification.rules.js';
 import { NotificationsService } from './notifications.service.js';
 import { NotificationWorker } from './notification.worker.js';
+import { NotificationsController } from './notifications.controller.js';
 
 function database() {
   const events = new Map<string, Record<string, unknown>>();
@@ -20,13 +21,21 @@ function database() {
         isActive: true,
       })),
       findMany: vi.fn(async () => [
-        { userId: 'owner' },
         { userId: 'assigned' },
-        { userId: 'owner' },
+        { userId: 'assigned' },
+        { userId: 'assigned' },
       ]),
     },
     notificationPreference: {
-      findUnique: vi.fn(async (): Promise<NotificationPreference | null> => null),
+      findUnique: vi.fn(
+        async (): Promise<NotificationPreference | null> =>
+          ({
+            emailAssignment: true,
+            emailMention: true,
+            emailStatus: true,
+            emailDeadline: true,
+          }) as NotificationPreference,
+      ),
     },
     notification: {
       createMany: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -75,10 +84,63 @@ const event: NotificationEvent = {
   message: 'Nội dung',
 };
 
+describe('M8 notification inbox recipient policy', () => {
+  it('uses the same active-project/assignee/broadcast scope for rows and unread count, preserving mentions', async () => {
+    const prisma = {
+      repositoryMember: { findMany: vi.fn(async () => [{ repositoryId: 'project' }]) },
+      notification: { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) },
+      issue: { findMany: vi.fn(async () => []) },
+    };
+    const controller = new NotificationsController(prisma as unknown as PrismaService);
+    expect(await controller.list({ id: 'owner-user' } as User)).toEqual({
+      data: [],
+      unreadCount: 0,
+    });
+    expect(prisma.repositoryMember.findMany).toHaveBeenCalledWith({
+      where: { userId: 'owner-user', isActive: true },
+      select: { repositoryId: true },
+    });
+    const where = {
+      userId: 'owner-user',
+      inApp: true,
+      repositoryId: { in: ['project'] },
+      OR: [
+        { type: { in: ['MENTION', 'PROJECT_MEMBER'] } },
+        {
+          issue: {
+            is: { deletedAt: null, assignee: { is: { userId: 'owner-user', isActive: true } } },
+          },
+        },
+        {
+          type: 'DEADLINE',
+          issue: { is: { deletedAt: null, assigneeId: null } },
+          OR: [{ eventKey: { contains: ':PREVIOUS_DAY:' } }, { eventKey: { contains: ':DUE:' } }],
+        },
+      ],
+    };
+    expect(prisma.notification.findMany).toHaveBeenCalledWith({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    expect(prisma.notification.count).toHaveBeenCalledWith({ where: { ...where, readAt: null } });
+  });
+});
+
 describe('M7 notification channel delivery', () => {
-  it('defaults both channels on for every group', () => {
+  it.each(['ASSIGNMENT', 'MENTION', 'STATUS', 'DEADLINE'] as const)(
+    'keeps %s in-app without creating email jobs before opt-in',
+    async (type) => {
+      const db = database();
+      db.notificationPreference.findUnique.mockResolvedValue(null);
+      await enqueueNotification(db as unknown as Prisma.TransactionClient, { ...event, type });
+      expect(db.events.get(event.eventKey)?.inApp).toBe(true);
+      expect(db.notificationEmailOutbox.create).not.toHaveBeenCalled();
+    },
+  );
+  it('defaults in-app on and email off for every group', () => {
     for (const type of ['ASSIGNMENT', 'MENTION', 'STATUS', 'DEADLINE'] as const)
-      expect(channels(type, null)).toEqual({ inApp: true, email: true });
+      expect(channels(type, null)).toEqual({ inApp: true, email: false });
   });
   it('excludes the actor before writing or looking up preferences', async () => {
     const db = database();
@@ -128,6 +190,52 @@ describe('M7 notification channel delivery', () => {
 });
 
 describe('M7 deadlines and issue change hooks', () => {
+  it('sends status changes only to the assignee even when the actor is the Owner', async () => {
+    const db = database(),
+      service = new NotificationsService(db as unknown as PrismaService);
+    await service.notifyIssueChange(issue(), issue({ status: 'in_progress' }), 'owner');
+    expect([...db.events.values()]).toEqual([
+      expect.objectContaining({ userId: 'assigned', type: 'STATUS' }),
+    ]);
+    expect(db.repositoryMember.findMany).toHaveBeenCalledWith({
+      where: { repositoryId: 'project', isActive: true, userId: { not: null }, id: 'assignee' },
+    });
+  });
+  it.each(['2026-11-17T01:00:00Z', '2026-11-18T01:00:00Z'])(
+    'broadcasts unassigned upcoming/due issues to active linked project members at %s',
+    async (now) => {
+      const db = database(),
+        service = new NotificationsService(db as unknown as PrismaService);
+      db.issue.findUnique.mockResolvedValue(issue({ assigneeId: null }));
+      db.repositoryMember.findMany.mockResolvedValue([
+        { userId: 'owner' },
+        { userId: 'member' },
+        { userId: 'other' },
+        { userId: 'owner' },
+      ]);
+      await service.scheduleDeadlines(new Date(now));
+      expect(db.events.size).toBe(3);
+      await service.scheduleDeadlines(new Date(now));
+      expect(db.events.size).toBe(3);
+      expect(db.notificationEmailOutbox.create).toHaveBeenCalledTimes(3);
+      expect(db.repositoryMember.findMany).toHaveBeenCalledWith({
+        where: { repositoryId: 'project', isActive: true, userId: { not: null } },
+      });
+    },
+  );
+  it('does not broadcast unassigned overdue or status/assignment changes', async () => {
+    const db = database(),
+      service = new NotificationsService(db as unknown as PrismaService);
+    db.issue.findUnique.mockResolvedValue(issue({ assigneeId: null }));
+    await service.scheduleDeadlines(new Date('2026-11-19T01:00:00Z'));
+    await service.notifyIssueChange(
+      issue(),
+      issue({ assigneeId: null, status: 'in_progress' }),
+      'actor',
+    );
+    expect(db.events.size).toBe(0);
+    expect(db.repositoryMember.findMany).not.toHaveBeenCalled();
+  });
   it.each([
     ['2026-11-17T00:59:59Z', null],
     ['2026-11-17T01:00:00Z', 'PREVIOUS_DAY'],
@@ -146,7 +254,7 @@ describe('M7 deadlines and issue change hooks', () => {
     for (const status of ['todo', 'in_progress', 'reopen', 'paused'] as const)
       expect(deadlineTerminal(status)).toBe(false);
   });
-  it('notifies unique owner + new assignee, excluding actor; replay is idempotent', async () => {
+  it('notifies only the unique new assignee, excluding actor; replay is idempotent', async () => {
     const db = database(),
       service = new NotificationsService(db as unknown as PrismaService);
     const before = issue({ assigneeId: null }),
@@ -161,16 +269,16 @@ describe('M7 deadlines and issue change hooks', () => {
         repositoryId: 'project',
         isActive: true,
         userId: { not: null },
-        OR: [{ role: 'OWNER' }, { id: 'assignee' }],
+        id: 'assignee',
       },
     });
   });
-  it('notifies owner on unassignment and does nothing on an unchanged edit', async () => {
+  it('does not notify anyone on unassignment or unchanged edit', async () => {
     const db = database(),
       service = new NotificationsService(db as unknown as PrismaService);
     db.repositoryMember.findMany.mockResolvedValue([{ userId: 'owner' }]);
     await service.notifyIssueChange(issue(), issue({ assigneeId: null }), 'actor');
-    expect(db.events.size).toBe(1);
+    expect(db.events.size).toBe(0);
     db.events.clear();
     await service.notifyIssueChange(issue(), issue(), 'actor');
     expect(db.events.size).toBe(0);
@@ -199,8 +307,8 @@ describe('M7 deadlines and issue change hooks', () => {
     db.issue.findUnique.mockResolvedValue(issue({ status: 'paused' }));
     await service.scheduleDeadlines(new Date('2026-11-19T01:00:00Z'));
     await service.scheduleDeadlines(new Date('2026-11-20T01:00:00Z'));
-    expect(db.events.size).toBe(2);
-    expect(db.notificationEmailOutbox.create).toHaveBeenCalledTimes(2);
+    expect(db.events.size).toBe(1);
+    expect(db.notificationEmailOutbox.create).toHaveBeenCalledTimes(1);
     expect([...db.events.keys()].every((key) => key.includes(':OVERDUE:'))).toBe(true);
   });
   it('rechecks deleted/terminal state under project lock before reminders', async () => {
@@ -276,6 +384,32 @@ describe('M7 durable email delivery', () => {
       expect.objectContaining({ data: expect.objectContaining({ status: 'SENT' }) }),
     );
   });
+  it('cancels an old Owner-only job when the Owner is not the assignee', async () => {
+    notification.issue = issue({ assigneeId: 'someone-else' });
+    await worker.deliver('job');
+    expect(mail.send).not.toHaveBeenCalled();
+  });
+  it('does not send pending email when preferences have never been opted in', async () => {
+    db.notificationPreference.findUnique.mockResolvedValue(null);
+    await worker.deliver('job');
+    expect(mail.send).not.toHaveBeenCalled();
+  });
+  it('keeps direct mentions eligible even when the recipient is not assigned', async () => {
+    notification.type = 'MENTION';
+    notification.issue = issue({ assigneeId: 'someone-else' });
+    await worker.deliver('job');
+    expect(mail.send).toHaveBeenCalledTimes(1);
+  });
+  it.each(['PREVIOUS_DAY', 'DUE', 'OVERDUE'])(
+    'rechecks eligibility for unassigned deadline email stage %s',
+    async (stage) => {
+      notification.type = 'DEADLINE';
+      notification.issue = issue({ assigneeId: null });
+      notification.eventKey = `deadline:issue:2026-11-18:${stage}:owner`;
+      await worker.deliver('job');
+      expect(mail.send).toHaveBeenCalledTimes(stage === 'OVERDUE' ? 0 : 1);
+    },
+  );
   it('does not send if another worker owns the lease', async () => {
     db.notificationEmailOutbox.updateMany.mockResolvedValue({ count: 0 });
     await worker.deliver('job');

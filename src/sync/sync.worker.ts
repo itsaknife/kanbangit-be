@@ -8,6 +8,7 @@ import { assigneesOf, labelsOf, toIssueDto, toIssueFields } from '../issues/issu
 import { estimateTotals } from '../issues/issue.rules.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RealtimeGateway } from '../realtime/realtime.gateway.js';
+import { syncDrainDiagnostic, syncDrainStep } from './sync.diagnostics.js';
 import {
   localIdFromBody,
   retryDecision,
@@ -36,14 +37,22 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
       max: SYNC_CONCURRENCY,
       connectionTimeoutMillis: 10000,
     });
-    this.pool.on('error', () => this.logger.error('Mất kết nối khóa worker GitHub Sync.'));
+    this.pool.on('error', (error) =>
+      this.logger.error(
+        `Mất kết nối khóa worker GitHub Sync. [${syncDrainDiagnostic(error, 'pool-idle')}]`,
+      ),
+    );
   }
   onModuleInit() {
     if (!this.config.get('SYNC_WORKER_ENABLED', { infer: true })) return;
     const tick = () => {
       if (!this.stopped && !this.running) {
         this.running = this.drain()
-          .catch(() => this.logger.error('Worker GitHub Sync không thể đọc hàng đợi.'))
+          .catch((error) =>
+            this.logger.error(
+              `Worker GitHub Sync không thể đọc hàng đợi. [${syncDrainDiagnostic(error)}]`,
+            ),
+          )
           .finally(() => {
             this.running = undefined;
           });
@@ -59,23 +68,25 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
     await this.pool.end();
   }
   async drain() {
-    const jobs = await this.prisma.syncJob.findMany({
-      where: {
-        issue: { deletedAt: null },
-        repository: { providerType: 'GITHUB' },
-        OR: [
-          { status: { in: ['PENDING', 'PROCESSING'] } },
-          { status: 'RETRY_WAIT', nextRetryAt: { lte: new Date() } },
-        ],
-      },
-      orderBy: { createdAt: 'asc' },
-      take: 100,
-    });
+    const jobs = await syncDrainStep('queue-read', () =>
+      this.prisma.syncJob.findMany({
+        where: {
+          issue: { deletedAt: null },
+          repository: { providerType: 'GITHUB' },
+          OR: [
+            { status: { in: ['PENDING', 'PROCESSING'] } },
+            { status: 'RETRY_WAIT', nextRetryAt: { lte: new Date() } },
+          ],
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 100,
+      }),
+    );
     if (!jobs.length) return;
     let next = 0;
     await Promise.all(
       Array.from({ length: SYNC_CONCURRENCY }, async (_, slot) => {
-        const client = await this.pool.connect();
+        const client = await syncDrainStep('pool-connect', () => this.pool.connect());
         let locked = false;
         let connectionLost = false;
         const onError = () => {
@@ -83,22 +94,35 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
         };
         client.on('error', onError);
         try {
-          locked = await this.lock(client, `kanbangit-sync-slot:${slot}`);
+          locked = await syncDrainStep('slot-lock', () =>
+            this.lock(client, `kanbangit-sync-slot:${slot}`),
+          );
           if (!locked) return;
           while (next < jobs.length && !this.stopped && !connectionLost) {
             const job = jobs[next++];
-            if (!(await this.lock(client, `kanbangit-sync-issue:${job.issueId}`))) continue;
+            if (
+              !(await syncDrainStep('issue-lock', () =>
+                this.lock(client, `kanbangit-sync-issue:${job.issueId}`),
+              ))
+            )
+              continue;
             try {
               await this.process(job.id, () => !connectionLost);
             } catch {
               this.logger.error('Lượt xử lý GitHub Sync bị gián đoạn; outbox sẽ được khôi phục.');
             } finally {
-              if (!connectionLost) await this.unlock(client, `kanbangit-sync-issue:${job.issueId}`);
+              if (!connectionLost)
+                await syncDrainStep('issue-unlock', () =>
+                  this.unlock(client, `kanbangit-sync-issue:${job.issueId}`),
+                );
             }
           }
         } finally {
           try {
-            if (locked && !connectionLost) await this.unlock(client, `kanbangit-sync-slot:${slot}`);
+            if (locked && !connectionLost)
+              await syncDrainStep('slot-unlock', () =>
+                this.unlock(client, `kanbangit-sync-slot:${slot}`),
+              );
           } finally {
             client.removeListener('error', onError);
             client.release(connectionLost);

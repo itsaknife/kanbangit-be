@@ -4,7 +4,7 @@ import type { User } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { allocateDays, timeRange } from '../worklogs/worklog.rules.js';
 import { DashboardQuery } from './dto/dashboard-query.dto.js';
-import { analytics, progressSeries } from './dashboard.rules.js';
+import { analytics, progressSeries, progressTotals } from './dashboard.rules.js';
 @Injectable()
 export class DashboardService {
   constructor(
@@ -55,17 +55,34 @@ export class DashboardService {
         for (const log of worklogs)
           for (const day of allocateDays(log.startAt, log.endAt, range.from, range.to))
             daily.set(day.date, (daily.get(day.date) ?? 0) + day.durationMinutes);
-        const metrics = analytics(issues);
-        const series = progressSeries(issues, query);
-        const base = {
-          timezone: 'Asia/Ho_Chi_Minh',
-          progress: {
-            total: issues.length,
-            completed: metrics.progressCompleted,
-            percentage: issues.length ? (metrics.progressCompleted / issues.length) * 100 : 0,
+        const now = Date.now();
+        const metrics = analytics(issues, now);
+        // Members may read Project progress aggregates without loading other users' issue details.
+        const projectIssues = owner
+          ? issues
+          : await tx.issue.findMany({
+              where: { repoId, deletedAt: null },
+              select: {
+                status: true,
+                createdAt: true,
+                statusHistory: {
+                  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                  select: { fromStatus: true, toStatus: true, createdAt: true },
+                },
+              },
+            });
+        const progress = (rows: typeof projectIssues) => {
+          const series = progressSeries(rows, query, now);
+          return {
+            ...progressTotals(rows),
             series,
             historyIncomplete: series.some((point) => point.unknown > 0),
-          },
+          };
+        };
+        const base = {
+          timezone: 'Asia/Ho_Chi_Minh',
+          progress: progress(projectIssues),
+          personalProgress: progress(issues.filter((issue) => issue.assigneeId === member.id)),
           time: {
             totalMinutes: [...daily.values()].reduce((sum, value) => sum + value, 0),
             daily: [...daily]

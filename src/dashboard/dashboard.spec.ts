@@ -3,7 +3,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ForbiddenException, ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
-import { analytics, progressSeries, STATUSES, type AnalyticsIssue } from './dashboard.rules.js';
+import {
+  analytics,
+  progressSeries,
+  progressTotals,
+  STATUSES,
+  type AnalyticsIssue,
+} from './dashboard.rules.js';
 import { DashboardService } from './dashboard.service.js';
 import { DashboardController } from './dashboard.controller.js';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
@@ -30,6 +36,14 @@ function issue(patch: Partial<AnalyticsIssue> = {}): AnalyticsIssue {
   };
 }
 describe('M8 Dashboard formulas', () => {
+  it('counts assigned-task completion using only Done/Closed, including zero assigned tasks', () => {
+    expect(progressTotals(STATUSES.map((status) => ({ status })))).toEqual({
+      total: 9,
+      completed: 2,
+      percentage: 200 / 9,
+    });
+    expect(progressTotals([])).toEqual({ total: 0, completed: 0, percentage: 0 });
+  });
   it('weekly samples end on Sunday in Vietnam, with partial intervals at either edge', () => {
     const result = progressSeries(
       [issue()],
@@ -171,8 +185,11 @@ function fixture(role: 'OWNER' | 'MEMBER' = 'OWNER') {
   ];
   const tx = {
     issue: {
-      findMany: vi.fn(async (q: { where: { assigneeId?: string } }) =>
-        data.filter((i) => !q.where.assigneeId || i.assigneeId === q.where.assigneeId),
+      findMany: vi.fn(
+        async (q: {
+          where: { assigneeId?: string; repoId: string; deletedAt: null };
+          select?: Record<string, unknown>;
+        }) => data.filter((i) => !q.where.assigneeId || i.assigneeId === q.where.assigneeId),
       ),
     },
     worklog: {
@@ -196,7 +213,7 @@ function fixture(role: 'OWNER' | 'MEMBER' = 'OWNER') {
   };
   const access = { requireMember: vi.fn(async () => ({ member: { id: 'me', role } })) };
   const prisma = { $transaction: vi.fn(async (fn: (value: typeof tx) => unknown) => fn(tx)) };
-  return { service: new DashboardService(access as never, prisma as never), tx, access };
+  return { service: new DashboardService(access as never, prisma as never), tx, access, data };
 }
 describe('M8 Dashboard authorization and data scope', () => {
   it('progress API applies the documented period/from/to filter to progress rather than time alone', async () => {
@@ -229,13 +246,67 @@ describe('M8 Dashboard authorization and data scope', () => {
     expect(result.role).toBe('MEMBER');
     expect(result).not.toHaveProperty('workload');
     expect(result).not.toHaveProperty('trackers');
-    expect(result.progress.total).toBe(1);
+    expect(result.progress).toMatchObject({ total: 3, completed: 1 });
+    expect(result.progress.percentage).toBeCloseTo(100 / 3);
+    expect(result.personalProgress).toMatchObject({ total: 1, completed: 1, percentage: 100 });
+    const projectRead = f.tx.issue.findMany.mock.calls[1][0];
+    expect(projectRead.where).toEqual({ repoId: 'project', deletedAt: null });
+    expect(Object.keys(projectRead.select ?? {}).sort()).toEqual([
+      'createdAt',
+      'status',
+      'statusHistory',
+    ]);
     expect(f.tx.issue.findMany.mock.calls[0][0].where.assigneeId).toBe('me');
     expect(f.tx.worklog.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { issue: { repoId: 'project' }, memberId: 'me' } }),
     );
     expect(f.tx.repositoryMember.findMany).not.toHaveBeenCalled();
     expect(f.tx.tracker.findMany).not.toHaveBeenCalled();
+  });
+  it.each(['OWNER', 'MEMBER'] as const)(
+    'returns Project totals plus current-user totals for %s without changing personal scope',
+    async (role) => {
+      const f = fixture(role);
+      f.data[1].title = 'Other assignee detail';
+      const result = await f.service.getStats({} as User, 'project');
+      expect(result.progress).toMatchObject({ total: 3, completed: 1 });
+      expect(result.personalProgress).toMatchObject({ total: 1, completed: 1, percentage: 100 });
+      if (result.role === 'MEMBER') {
+        expect(result.myIssues).toHaveLength(1);
+        expect(JSON.stringify(result)).not.toContain('Other assignee detail');
+        expect(result.statuses.find((row) => row.status === 'done')?.count).toBe(1);
+      }
+    },
+  );
+  it('reassignment removes a task from personal totals while preserving Project progress', async () => {
+    const f = fixture('MEMBER');
+    f.data[0].assigneeId = 'other';
+    const result = await f.service.getStats({} as User, 'project');
+    expect(result.progress).toMatchObject({ total: 3, completed: 1 });
+    expect(result.personalProgress).toMatchObject({ total: 0, completed: 0, percentage: 0 });
+    if (result.role === 'MEMBER') expect(result.myIssues).toEqual([]);
+  });
+  it('keeps historical gaps independent for Project and personal progress under the same filters', async () => {
+    const f = fixture('MEMBER');
+    f.data[1].statusHistory = [];
+    const result = await f.service.getStats({} as User, 'project', {
+      progressPeriod: 'custom',
+      progressFrom: '2026-11-02',
+      progressTo: '2026-11-02',
+    });
+    expect(result.progress.series[0]).toMatchObject({
+      date: '2026-11-02',
+      unknown: 1,
+      percentage: null,
+    });
+    expect(result.progress.historyIncomplete).toBe(true);
+    expect(result.personalProgress.series[0]).toMatchObject({
+      date: '2026-11-02',
+      total: 1,
+      completed: 1,
+      percentage: 100,
+    });
+    expect(result.personalProgress.historyIncomplete).toBe(false);
   });
   it('clips cross-midnight worklogs to custom Vietnam calendar boundaries and defaults to all time', async () => {
     const f = fixture();
@@ -295,15 +366,33 @@ describe('M8 Dashboard HTTP', () => {
     await app.close();
   });
   const url = '/projects/10000000-0000-4000-8000-000000000001/dashboard';
-  it.each(['owner', 'progress', 'workload', 'trackers'])(
-    'prevents Member access to %s',
-    async (endpoint) => {
-      await request(app.getHttpServer())
-        .get(`${url}/${endpoint}`)
+  it.each(['owner', 'workload', 'trackers'])('prevents Member access to %s', async (endpoint) => {
+    await request(app.getHttpServer())
+      .get(`${url}/${endpoint}`)
+      .set('Authorization', 'test')
+      .expect(403);
+  });
+  it('allows Members to read only aggregate Project progress through canonical and alias endpoints', async () => {
+    for (const base of [url, url.replace('/projects/', '/repositories/')]) {
+      const result = await request(app.getHttpServer())
+        .get(`${base}/progress?period=custom&from=2026-11-01&to=2026-11-02`)
         .set('Authorization', 'test')
-        .expect(403);
-    },
-  );
+        .expect(200);
+      expect(Object.keys(result.body).sort()).toEqual([
+        'completed',
+        'historyIncomplete',
+        'percentage',
+        'series',
+        'total',
+      ]);
+      expect(result.body).toMatchObject({ total: 3, completed: 1 });
+      expect(result.body.series.map((point: { date: string }) => point.date)).toEqual([
+        '2026-11-01',
+        '2026-11-02',
+      ]);
+      await request(app.getHttpServer()).get(`${base}/progress`).expect(403);
+    }
+  });
   it.each(['', '/member', '/time-tracking', '/deadlines'])(
     'serves role scoped data for %s',
     async (endpoint) => {

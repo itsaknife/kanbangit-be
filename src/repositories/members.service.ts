@@ -10,7 +10,7 @@ export class MembersService {
     private readonly prisma: PrismaService,
     private readonly github: GithubService,
     private readonly realtime: RealtimeGateway,
-  ) { }
+  ) {}
 
   async sync(user: User, repository: Repository) {
     // Complete GitHub pagination before changing active flags: API failure preserves membership.
@@ -18,7 +18,15 @@ export class MembersService {
     await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${repository.id} FOR UPDATE`;
       for (const member of members) {
-        const identity = await tx.authIdentity.findUnique({ where: { provider_providerUserId: { provider: 'GITHUB', providerUserId: String(member.githubUserId) } }, select: { userId: true } });
+        const identity = await tx.authIdentity.findUnique({
+          where: {
+            provider_providerUserId: {
+              provider: 'GITHUB',
+              providerUserId: String(member.githubUserId),
+            },
+          },
+          select: { userId: true },
+        });
         const linked = identity ? { id: identity.userId } : null;
         const data = { ...member, userId: linked?.id ?? null, isActive: true };
         await tx.repositoryMember.upsert({
@@ -53,7 +61,12 @@ export class MembersService {
     const members = await this.prisma.repositoryMember.findMany({
       where: { repositoryId },
       orderBy: [{ role: 'asc' }, { login: 'asc' }],
+      include: { user: { select: { displayName: true, name: true } } },
     });
-    return members.map((member) => ({ ...member, githubUserId: member.githubUserId?.toString() ?? null }));
+    return members.map(({ user, ...member }) => ({
+      ...member,
+      displayName: user?.displayName?.trim() || user?.name?.trim() || member.login,
+      githubUserId: member.githubUserId?.toString() ?? null,
+    }));
   }
 }

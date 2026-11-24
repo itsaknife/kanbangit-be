@@ -100,6 +100,27 @@ const account = (provider: 'GOOGLE' | 'GITHUB', id: string, email: string): Prov
 });
 describe('account resolution without automatic merge', () => {
   for (const provider of ['GOOGLE', 'GITHUB'] as const) {
+    it(`${provider}: uses the provider name by default and preserves custom display names across login and linking`, async () => {
+      const f = fixture();
+      const a = {
+        ...account(provider, '90101', 'profile@example.test'),
+        name: `${provider} profile name`,
+      };
+      const first = await f.service.resolve(a);
+      expect(first.name).toBe(`${provider} profile name`);
+      f.users[0].displayName = 'My KanbanGit name';
+      const again = await f.service.resolve({ ...a, name: 'Changed provider name' });
+      expect(again.name).toBe(`${provider} profile name`);
+      expect(again.displayName).toBe('My KanbanGit name');
+      const other = provider === 'GOOGLE' ? 'GITHUB' : 'GOOGLE';
+      const linked = await f.service.resolve(
+        { ...account(other, '90202', 'profile@example.test'), name: 'Other provider name' },
+        first.id,
+      );
+      expect(linked.id).toBe(first.id);
+      expect(linked.displayName).toBe('My KanbanGit name');
+      expect(linked.name).toBe(`${provider} profile name`);
+    });
     it(`${provider}: creates an account only for a new identity/email and logs back into the same User`, async () => {
       const f = fixture(),
         a = account(provider, '101', 'new@example.test');

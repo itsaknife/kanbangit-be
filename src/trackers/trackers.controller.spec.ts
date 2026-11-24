@@ -16,6 +16,7 @@ describe('M2 Tracker HTTP contract', () => {
     create: vi.fn(async (_user: unknown, _repo: unknown, dto: unknown) => dto),
     update: vi.fn(async (_user: unknown, _repo: unknown, _tracker: unknown, dto: unknown) => dto),
     setActive: vi.fn(async () => ({ isActive: false })),
+    remove: vi.fn(async () => ({ id: trackerId })),
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -45,6 +46,31 @@ describe('M2 Tracker HTTP contract', () => {
     expect(
       (await request(app.getHttpServer()).get(`/repositories/${repoId}/trackers`)).status,
     ).toBe(401);
+  });
+  it('validates authenticated delete on the canonical Project route and legacy alias', async () => {
+    expect(
+      (await request(app.getHttpServer()).delete(`/projects/${repoId}/trackers/${trackerId}`))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await request(app.getHttpServer())
+          .delete(`/projects/${repoId}/trackers/bad-id`)
+          .set('Cookie', 'session=valid')
+      ).status,
+    ).toBe(400);
+    for (const domain of ['projects', 'repositories']) {
+      const response = await request(app.getHttpServer())
+        .delete(`/${domain}/${repoId}/trackers/${trackerId}`)
+        .set('Cookie', 'session=valid');
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ id: trackerId });
+      expect(trackers.remove).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 'user' }),
+        repoId,
+        trackerId,
+      );
+    }
   });
   it('accepts validated create input and strips unsupported fields', async () => {
     const response = await request(app.getHttpServer())

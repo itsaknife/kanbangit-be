@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../config/env.js';
+import type { Repository } from '../generated/prisma/client.js';
 
 /** Số chiều của vector, phải khớp với cột vector(768) trong database. */
 export const EMBEDDING_DIMENSIONS = 768;
@@ -24,6 +25,18 @@ export class GeminiService {
 
   get isConfigured(): boolean {
     return Boolean(this.config.get('GEMINI_API_KEY', { infer: true }));
+  }
+
+  assertProjectAllowed(project: Pick<Repository, 'providerType' | 'isPrivate'>): void {
+    if (!this.isConfigured)
+      throw new ServiceUnavailableException('Chưa cấu hình GEMINI_API_KEY cho backend');
+    if (
+      (project.providerType !== 'GITHUB' || project.isPrivate !== false) &&
+      !this.config.get('AI_ALLOW_NON_PUBLIC_PROJECTS', { infer: true })
+    )
+      throw new ServiceUnavailableException(
+        'AI chưa được bật cho dữ liệu Project không công khai; quản trị viên cần xác minh chính sách dữ liệu trước khi bật',
+      );
   }
 
   async generateText(systemInstruction: string, prompt: string): Promise<string> {
@@ -56,7 +69,7 @@ export class GeminiService {
     try {
       return JSON.parse(response.text ?? '') as T;
     } catch {
-      this.logger.warn(`LLM trả về JSON không hợp lệ: ${response.text}`);
+      this.logger.warn('LLM trả về JSON không hợp lệ');
       throw new ServiceUnavailableException('AI trả về kết quả không đọc được, hãy thử lại');
     }
   }
@@ -105,7 +118,7 @@ export class GeminiService {
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      this.logger.error(`Gọi Gemini thất bại: ${(error as Error).message}`);
+      this.logger.error('Gọi Gemini thất bại');
       throw new ServiceUnavailableException('Dịch vụ AI tạm thời không phản hồi');
     }
   }

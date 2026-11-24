@@ -132,6 +132,7 @@ describe.skipIf(!DB_URL)('tích hợp với database thật', () => {
   };
   const gemini = {
     isConfigured: true,
+    assertProjectAllowed: vi.fn(),
     embed: vi.fn(async (texts: string[]) => texts.map(fakeEmbed)),
     generateJson: vi.fn(),
     generateText: vi.fn(
@@ -255,11 +256,13 @@ describe.skipIf(!DB_URL)('tích hợp với database thật', () => {
       body: 'Bấm đăng nhập GitHub thì báo lỗi',
     });
     expect(res.status).toBe(201);
-    expect(res.body).toEqual({
+    expect(res.body).toMatchObject({
       isDuplicate: true,
       candidates: [
         {
           issueNumber: 1,
+          issueId: expect.any(String),
+          similarity: expect.any(Number),
           title: 'Không đăng nhập được bằng GitHub',
           reason: 'Cùng lỗi không đăng nhập được bằng GitHub.',
         },
@@ -280,17 +283,17 @@ describe.skipIf(!DB_URL)('tích hợp với database thật', () => {
     expect(gemini.generateJson).not.toHaveBeenCalled();
   });
 
-  it('dashboard: tổng quan, khối lượng từng thành viên, số issue xong trong tuần', async () => {
+  it('dashboard: Owner metrics use all nine statuses and normalized membership', async () => {
     const res = await api().get(`/repositories/${repoId}/dashboard`);
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ totalIssues: 3, todo: 1, inProgress: 1, done: 1 });
-    expect(res.body.dailyClosed).toHaveLength(7);
-    expect(res.body.members).toEqual(
-      expect.arrayContaining([
-        { login: 'huy', avatarUrl: 'https://a/huy.png', todo: 1, inProgress: 0, done: 1 },
-        { login: 'lan', avatarUrl: 'https://a/lan.png', todo: 0, inProgress: 1, done: 0 },
-      ]),
+    expect(res.body.role).toBe('OWNER');
+    expect(res.body.progress.total).toBe(3);
+    expect(res.body.trackers.counters.total).toBe(3);
+    expect(res.body.trackers.statuses).toHaveLength(9);
+    expect(res.body.workload).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'huy', total: 2 })]),
     );
+    expect(res.body.unassigned.total).toBe(1);
     expect((await api().get(`/repositories/${repoId}/dashboard?weekStart=abc`)).status).toBe(400);
   });
 
@@ -377,8 +380,8 @@ describe.skipIf(!DB_URL)('tích hợp với database thật', () => {
     // dữ liệu thật của repo được đưa vào câu lệnh gửi LLM
     const prompt = gemini.generateText.mock.calls[0]?.[1] as string;
     expect(prompt).toContain('Issue đã hoàn thành trong tuần');
-    expect(prompt).toContain('#3');
-    expect(prompt).toContain('#2');
+    expect(prompt).toContain('Sửa lỗi hiển thị avatar');
+    expect(prompt).toContain('Thêm biểu đồ thống kê theo tuần');
     const latest = await api().get(`/repositories/${repoId}/ai/weekly-summary`);
     expect(latest.body.id).toBe(created.body.id);
   });

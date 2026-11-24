@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -42,5 +43,12 @@ export class TrackersController {
     @Body() dto: ActiveTrackerDto,
   ) {
     return this.trackers.setActive(user, repoId, trackerId, dto.isActive);
+  }
+  @Delete(':trackerId') remove(
+    @CurrentUser() user: User,
+    @Param('repoId', ParseUUIDPipe) repoId: string,
+    @Param('trackerId', ParseUUIDPipe) trackerId: string,
+  ) {
+    return this.trackers.remove(user, repoId, trackerId);
   }
 }

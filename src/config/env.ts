@@ -29,6 +29,7 @@ export interface Env {
   /** Lệch múi giờ so với UTC tính bằng phút, dùng để chia tuần cho dashboard (Việt Nam = 420). */
   TZ_OFFSET_MINUTES: number;
   GEMINI_API_KEY?: string;
+  AI_ALLOW_NON_PUBLIC_PROJECTS: boolean;
   GEMINI_MODEL: string;
   GEMINI_EMBEDDING_MODEL: string;
   /** Độ giống tối thiểu (0 đến 1) để một issue được xem là ứng viên trùng. */
@@ -93,6 +94,7 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     TOKEN_ENCRYPTION_KEY: encryptionKey,
     TZ_OFFSET_MINUTES: toNumber('TZ_OFFSET_MINUTES', optional(raw, 'TZ_OFFSET_MINUTES', '420')),
     GEMINI_API_KEY: optional(raw, 'GEMINI_API_KEY', '') || undefined,
+    AI_ALLOW_NON_PUBLIC_PROJECTS: optional(raw, 'AI_ALLOW_NON_PUBLIC_PROJECTS', 'false') === 'true',
     GEMINI_MODEL: optional(raw, 'GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     GEMINI_EMBEDDING_MODEL: optional(raw, 'GEMINI_EMBEDDING_MODEL', 'gemini-embedding-001'),
     DUPLICATE_MIN_SIMILARITY: toNumber(

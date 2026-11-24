@@ -1,12 +1,4 @@
-import {
-  Body,
-  Controller,
-  Get,
-  Param,
-  ParseUUIDPipe,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
 import type { User } from '../generated/prisma/client.js';
@@ -34,7 +26,7 @@ export class AiController {
     @Param('repoId', ParseUUIDPipe) repoId: string,
     @Body() dto: GenerateSummaryDto,
   ) {
-    return this.weeklySummary.generate(user, repoId, dto.weekStart);
+    return this.weeklySummary.generate(user, repoId, dto.weekStart, dto.weekEnd, dto.from, dto.to);
   }
 
   @Post('duplicate-check')
@@ -43,6 +35,6 @@ export class AiController {
     @Param('repoId', ParseUUIDPipe) repoId: string,
     @Body() dto: DuplicateCheckDto,
   ) {
-    return this.duplicates.check(user, repoId, dto);
+    return this.duplicates.check(user, repoId, { ...dto, body: dto.description ?? dto.body });
   }
 }

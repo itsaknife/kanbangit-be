@@ -64,6 +64,34 @@ export class TrackersService {
       return tx.tracker.update({ where: { id: trackerId }, data: { isActive } });
     });
   }
+  async remove(user: User, repoId: string, trackerId: string) {
+    const inUse = () =>
+      new ConflictException({
+        code: 'TRACKER_IN_USE',
+        message:
+          'Tracker đã được Issue sử dụng. Hãy vô hiệu hóa thay vì xóa để giữ mã Issue và lịch sử.',
+      });
+    try {
+      return await this.access.ownerTransaction(user, repoId, async (tx) => {
+        // Serialize deletion against Issue-code allocation on the same Tracker.
+        await tx.$queryRaw`SELECT id FROM "Tracker" WHERE id=${trackerId} AND "projectId"=${repoId} FOR UPDATE`;
+        const tracker = await tx.tracker.findFirst({
+          where: { id: trackerId, repositoryId: repoId },
+        });
+        if (!tracker) throw new NotFoundException('Không tìm thấy Tracker trong Project');
+        // Historical Issue codes survive reassignment and soft deletion.
+        if (tracker.nextSequence > 1 || (await tx.issue.count({ where: { repoId, trackerId } })))
+          throw inUse();
+        await tx.tracker.delete({ where: { id: trackerId, repositoryId: repoId } });
+        return { id: trackerId };
+      });
+    } catch (error) {
+      // A concurrent reassignment may acquire a foreign-key reference after the check.
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003')
+        throw inUse();
+      throw error;
+    }
+  }
   private async reserve(
     tx: Prisma.TransactionClient,
     repoId: string,

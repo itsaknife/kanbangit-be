@@ -452,8 +452,8 @@ model WeeklySummary {
   legacyId    Int?       @unique
   repoId      String @map("projectId")
   repository  Repository @relation(fields: [repoId], references: [id], onDelete: Cascade)
-  weekStart   String     // yyyy-MM-dd (thứ Hai)
-  weekEnd     String     // yyyy-MM-dd (Chủ nhật)
+  weekStart   String     // yyyy-MM-dd: ngày bắt đầu kỳ (tên legacy)
+  weekEnd     String     // yyyy-MM-dd: ngày kết thúc kỳ, inclusive (tên legacy)
   content     String
   createdById String
   createdBy   User       @relation(fields: [createdById], references: [id])

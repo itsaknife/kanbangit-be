@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { GeminiService } from './gemini.service.js';
+import { EMBEDDING_DIMENSIONS, GeminiService } from './gemini.service.js';
 
 const BATCH_SIZE = 20;
 const MAX_TEXT_LENGTH = 2000;
@@ -12,6 +12,12 @@ export function buildIssueText(title: string, body: string | null | undefined): 
 
 /** Vector viết dưới dạng chuỗi mà pgvector hiểu, ví dụ "[0.1,0.2,0.3]". */
 export function toVectorLiteral(values: number[]): string {
+  if (
+    values.length !== EMBEDDING_DIMENSIONS ||
+    values.some((v) => !Number.isFinite(v)) ||
+    !values.some((v) => v !== 0)
+  )
+    throw new Error('Vector embedding không hợp lệ');
   return `[${values.join(',')}]`;
 }
 
@@ -51,13 +57,16 @@ export class EmbeddingService {
     if (!this.gemini.isConfigured || this.running.has(repoId)) return;
     this.running.add(repoId);
     void this.embedPending(repoId)
-      .catch((error: Error) =>
-        this.logger.warn(`Dừng tạo vector cho repo ${repoId}: ${error.message}`),
+      .catch(() =>
+        this.logger.warn(`Dừng tạo vector cho Project ${repoId}; sẽ thử lại ở lần cập nhật sau`),
       )
       .finally(() => this.running.delete(repoId));
   }
 
   private async embedPending(repoId: string): Promise<void> {
+    const project = await this.prisma.repository.findUnique({ where: { id: repoId } });
+    if (!project) return;
+    this.gemini.assertProjectAllowed(project);
     for (;;) {
       const pending = await this.prisma.$queryRaw<PendingIssue[]>`
         SELECT id, title, body FROM "Issue"
@@ -75,7 +84,7 @@ export class EmbeddingService {
       for (const [index, issue] of pending.entries()) {
         const literal = toVectorLiteral(vectors[index] ?? []);
         await this.prisma
-          .$executeRaw`UPDATE "Issue" SET embedding = ${literal}::vector WHERE id = ${issue.id} AND "deletedAt" IS NULL`;
+          .$executeRaw`UPDATE "Issue" SET embedding = ${literal}::vector WHERE id = ${issue.id} AND "deletedAt" IS NULL AND title = ${issue.title} AND body IS NOT DISTINCT FROM ${issue.body}`;
       }
     }
   }

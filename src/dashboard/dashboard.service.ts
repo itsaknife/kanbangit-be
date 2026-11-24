@@ -1,100 +1,135 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { AccessService } from '../access/access.service.js';
-import { getWeekRange, listWeekDays, toLocalDateString } from '../common/utils/week.js';
-import type { Env } from '../config/env.js';
-import { IssueStatus, type User } from '../generated/prisma/client.js';
+import type { User } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-
-export interface DashboardStatsDto {
-  weekStart: string;
-  weekEnd: string;
-  totalIssues: number;
-  todo: number;
-  inProgress: number;
-  done: number;
-  closedThisWeek: number;
-  members: Array<{
-    login: string;
-    avatarUrl: string;
-    todo: number;
-    inProgress: number;
-    done: number;
-  }>;
-  dailyClosed: Array<{ date: string; count: number }>;
-}
-
-/** Thống kê của cả repository: tổng quan, khối lượng việc từng thành viên, và số issue xong theo ngày trong tuần. */
+import { allocateDays, timeRange } from '../worklogs/worklog.rules.js';
+import { DashboardQuery } from './dto/dashboard-query.dto.js';
+import { analytics, progressSeries } from './dashboard.rules.js';
 @Injectable()
 export class DashboardService {
   constructor(
     private readonly access: AccessService,
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService<Env, true>,
   ) {}
-
-  async getStats(user: User, repoId: string, weekStart?: string): Promise<DashboardStatsDto> {
-    await this.access.requireMember(user, repoId);
-
-    const offset = this.config.get('TZ_OFFSET_MINUTES', { infer: true });
-    let range;
-    try {
-      range = getWeekRange(weekStart, offset);
-    } catch (error) {
-      throw new BadRequestException((error as Error).message);
-    }
-
-    const issues = await this.prisma.issue.findMany({
-      where: { repoId, deletedAt: null },
-      select: { status: true, assignees: true, closedAt: true },
-    });
-
-    const dailyClosed = new Map(listWeekDays(range.weekStart).map((date) => [date, 0]));
-    const members = new Map<string, DashboardStatsDto['members'][number]>();
-    let todo = 0;
-    let inProgress = 0;
-    let done = 0;
-    let closedThisWeek = 0;
-
-    for (const issue of issues) {
-      if (issue.status === IssueStatus.todo) todo += 1;
-      else if (issue.status === IssueStatus.in_progress) inProgress += 1;
-      else if (issue.status === IssueStatus.done || issue.status === IssueStatus.closed) done += 1;
-
-      if (issue.closedAt && issue.closedAt >= range.startUtc && issue.closedAt < range.endUtc) {
-        closedThisWeek += 1;
-        const day = toLocalDateString(issue.closedAt, offset);
-        dailyClosed.set(day, (dailyClosed.get(day) ?? 0) + 1);
-      }
-
-      for (const assignee of issue.assignees as Array<{ login: string; avatarUrl: string }>) {
-        const member = members.get(assignee.login) ?? {
-          login: assignee.login,
-          avatarUrl: assignee.avatarUrl,
-          todo: 0,
-          inProgress: 0,
-          done: 0,
+  async getStats(
+    user: User,
+    repoId: string,
+    query: DashboardQuery = {},
+    mode?: 'owner' | 'member',
+  ) {
+    const { member } = await this.access.requireMember(user, repoId);
+    if (mode === 'owner' && member.role !== 'OWNER')
+      throw new ForbiddenException('Chỉ Owner được xem Dashboard toàn Project');
+    const owner = mode !== 'member' && member.role === 'OWNER';
+    const range = timeRange(query.period ?? 'all', query.from, query.to);
+    timeRange(query.progressPeriod ?? 'month', query.progressFrom, query.progressTo);
+    return this.prisma.$transaction(
+      async (tx) => {
+        const issues = await tx.issue.findMany({
+          where: { repoId, deletedAt: null, ...(!owner ? { assigneeId: member.id } : {}) },
+          select: {
+            id: true,
+            issueCode: true,
+            title: true,
+            status: true,
+            assigneeId: true,
+            trackerId: true,
+            endDate: true,
+            createdAt: true,
+            statusHistory: {
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              select: { fromStatus: true, toStatus: true, createdAt: true },
+            },
+          },
+        });
+        const worklogs = await tx.worklog.findMany({
+          where: {
+            issue: { repoId },
+            ...(!owner ? { memberId: member.id } : {}),
+            ...(range.from ? { endAt: { gt: range.from } } : {}),
+            ...(range.to ? { startAt: { lt: range.to } } : {}),
+          },
+          select: { startAt: true, endAt: true },
+        });
+        const daily = new Map<string, number>();
+        for (const log of worklogs)
+          for (const day of allocateDays(log.startAt, log.endAt, range.from, range.to))
+            daily.set(day.date, (daily.get(day.date) ?? 0) + day.durationMinutes);
+        const metrics = analytics(issues);
+        const series = progressSeries(issues, query);
+        const base = {
+          timezone: 'Asia/Ho_Chi_Minh',
+          progress: {
+            total: issues.length,
+            completed: metrics.progressCompleted,
+            percentage: issues.length ? (metrics.progressCompleted / issues.length) * 100 : 0,
+            series,
+            historyIncomplete: series.some((point) => point.unknown > 0),
+          },
+          time: {
+            totalMinutes: [...daily.values()].reduce((sum, value) => sum + value, 0),
+            daily: [...daily]
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([date, minutes]) => ({ date, minutes })),
+          },
+          deadlines: metrics.deadlines,
         };
-        if (issue.status === IssueStatus.todo) member.todo += 1;
-        else if (issue.status === IssueStatus.in_progress) member.inProgress += 1;
-        else if (issue.status === IssueStatus.done || issue.status === IssueStatus.closed)
-          member.done += 1;
-        members.set(assignee.login, member);
-      }
-    }
-
-    return {
-      weekStart: range.weekStart,
-      weekEnd: range.weekEnd,
-      totalIssues: issues.length,
-      todo,
-      inProgress,
-      done,
-      closedThisWeek,
-      members: [...members.values()].sort(
-        (a, b) => b.todo + b.inProgress + b.done - (a.todo + a.inProgress + a.done),
-      ),
-      dailyClosed: [...dailyClosed].map(([date, count]) => ({ date, count })),
-    };
+        if (!owner)
+          return {
+            ...base,
+            role: 'MEMBER' as const,
+            myIssues: issues.map(({ statusHistory: _history, ...issue }) => issue),
+            statuses: metrics.statuses,
+          };
+        const members = await tx.repositoryMember.findMany({
+          where: { repositoryId: repoId },
+          select: {
+            id: true,
+            login: true,
+            isActive: true,
+            user: { select: { displayName: true, name: true } },
+          },
+        });
+        const workloadRow = (id: string | null, name: string, isActive: boolean) => {
+          const assigned = issues.filter((issue) => issue.assigneeId === id);
+          return {
+            id,
+            name,
+            isActive,
+            total: assigned.length,
+            statuses: analytics(assigned).statuses,
+          };
+        };
+        const trackers = await tx.tracker.findMany({
+          where: { repositoryId: repoId },
+          select: { id: true, name: true, color: true },
+        });
+        return {
+          ...base,
+          role: 'OWNER' as const,
+          workload: members
+            .map((m) =>
+              workloadRow(m.id, m.user?.displayName || m.user?.name || m.login, m.isActive),
+            )
+            .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name)),
+          unassigned: workloadRow(null, 'Unassigned', true),
+          trackers: {
+            counters: metrics.counters,
+            statuses: [...metrics.statuses].sort((a, b) => b.count - a.count),
+            byTracker: trackers
+              .map((tracker) => {
+                const count = issues.filter((i) => i.trackerId === tracker.id).length;
+                return {
+                  ...tracker,
+                  count,
+                  percentage: issues.length ? (count / issues.length) * 100 : 0,
+                };
+              })
+              .sort((a, b) => b.count - a.count),
+          },
+        };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
   }
 }

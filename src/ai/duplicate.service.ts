@@ -13,7 +13,13 @@ const BODY_PREVIEW_LENGTH = 800;
 
 export interface DuplicateCheckResult {
   isDuplicate: boolean;
-  candidates: Array<{ issueId: string; issueNumber: number | null; title: string; reason: string }>;
+  candidates: Array<{
+    issueId: string;
+    issueNumber: number | null;
+    title: string;
+    reason: string;
+    similarity: number;
+  }>;
 }
 
 interface CandidateRow {
@@ -66,7 +72,8 @@ export class DuplicateService {
   ) {}
 
   async check(user: User, repoId: string, dto: DuplicateCheckDto): Promise<DuplicateCheckResult> {
-    await this.access.requireMember(user, repoId);
+    const { connected } = await this.access.requireMember(user, repoId);
+    this.gemini.assertProjectAllowed(connected);
 
     // Bước 1: tìm ứng viên bằng vector
     const queryVector = await this.embeddings.embedQuery(buildIssueText(dto.title, dto.body));
@@ -79,29 +86,53 @@ export class DuplicateService {
       LIMIT ${CANDIDATE_LIMIT}`;
 
     const minSimilarity = this.config.get('DUPLICATE_MIN_SIMILARITY', { infer: true });
-    const candidates = rows.filter((row) => Number(row.similarity) >= minSimilarity);
+    const candidates = rows.filter(
+      (row) => Number.isFinite(Number(row.similarity)) && Number(row.similarity) >= minSimilarity,
+    );
     if (candidates.length === 0) return { isDuplicate: false, candidates: [] };
 
     // Bước 2: LLM đọc nội dung chữ và kết luận
-    const result = await this.gemini.generateJson<{
-      duplicates: Array<{ issueNumber: number; reason: string }>;
-    }>(SYSTEM_PROMPT, this.buildPrompt(dto, candidates), RESPONSE_SCHEMA);
+    const result = await this.gemini.generateJson<unknown>(
+      SYSTEM_PROMPT,
+      this.buildPrompt(dto, candidates),
+      RESPONSE_SCHEMA,
+    );
 
     // Temporary ordinal references keep local issues without GitHub numbers distinguishable.
     const byNumber = new Map(candidates.map((candidate, index) => [index + 1, candidate]));
-    const confirmed = (result.duplicates ?? []).flatMap((item) => {
-      const candidate = byNumber.get(item.issueNumber);
-      // Bỏ qua số issue LLM tự bịa ra, không nằm trong danh sách ứng viên
-      return candidate
-        ? [
-            {
-              issueId: candidate.id,
-              issueNumber: candidate.number,
-              title: candidate.title,
-              reason: item.reason,
-            },
-          ]
+    const items =
+      result &&
+      typeof result === 'object' &&
+      'duplicates' in result &&
+      Array.isArray(result.duplicates)
+        ? result.duplicates
         : [];
+    const seen = new Set<string>();
+    const confirmed = items.flatMap((item: unknown) => {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        !('issueNumber' in item) ||
+        !('reason' in item) ||
+        typeof item.issueNumber !== 'number' ||
+        !Number.isInteger(item.issueNumber) ||
+        typeof item.reason !== 'string' ||
+        !item.reason.trim()
+      )
+        return [];
+      const candidate = byNumber.get(item.issueNumber);
+      if (!candidate || seen.has(candidate.id)) return [];
+      seen.add(candidate.id);
+      // Bỏ qua số issue LLM tự bịa ra, không nằm trong danh sách ứng viên
+      return [
+        {
+          issueId: candidate.id,
+          issueNumber: candidate.number,
+          title: candidate.title,
+          reason: item.reason.trim().slice(0, 2000),
+          similarity: Number(candidate.similarity),
+        },
+      ];
     });
     this.logger.debug(
       `Repo ${repoId}: ${candidates.length} ứng viên, LLM xác nhận ${confirmed.length}`,

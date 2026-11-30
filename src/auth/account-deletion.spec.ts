@@ -36,6 +36,7 @@ function fixture(owner = false) {
     issue: { updateMany: vi.fn(), deleteMany: vi.fn() },
     teamMember: { deleteMany: vi.fn() },
     notification: { deleteMany: vi.fn() },
+    notificationReceipt: { deleteMany: vi.fn() },
     notificationPreference: { deleteMany: vi.fn() },
     authIdentity: { deleteMany: vi.fn() },
   };
@@ -114,6 +115,7 @@ describe('Account deletion', () => {
     expect(f.tx.issue.deleteMany).not.toHaveBeenCalled();
     expect(f.tx.repository.delete).not.toHaveBeenCalled();
     expect(f.tx.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u' } });
+    expect(f.tx.notificationReceipt.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u' } });
     expect(f.tx.repositoryMember.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ userId: null, isActive: false }) }),
     );

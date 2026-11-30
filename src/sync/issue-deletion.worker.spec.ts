@@ -45,6 +45,7 @@ function fixture() {
     repository: {
       findUniqueOrThrow: vi.fn(async () => ({
         providerType: 'GITHUB',
+        githubSyncEnabled: true,
         owner: 'owner',
         name: 'repo',
         connectedById: 'owner',
@@ -89,6 +90,26 @@ function fixture() {
 }
 
 describe('hidden issues and GitHub worker', () => {
+  it.each(['PENDING', 'PROCESSING', 'RETRY_WAIT'])(
+    'does not claim a %s job after its project is paused, preserving retry state',
+    async (status) => {
+      const f = fixture();
+      f.job.status = status;
+      f.job.retryCount = 3;
+      const project = await f.tx.repository.findUniqueOrThrow();
+      f.tx.repository.findUniqueOrThrow.mockResolvedValue({ ...project, githubSyncEnabled: false });
+      try {
+        await f.worker.process('job');
+        expect(f.tx.syncJob.update).not.toHaveBeenCalled();
+        expect(f.job.retryCount).toBe(3);
+        expect(f.job.status).toBe(status);
+        expect(f.github.requireWrite).not.toHaveBeenCalled();
+        expect(f.github.updateIssue).not.toHaveBeenCalled();
+      } finally {
+        await f.worker.onModuleDestroy();
+      }
+    },
+  );
   it('does not claim or send a previously hidden issue to GitHub', async () => {
     const f = fixture();
     f.issue.deletedAt = new Date();

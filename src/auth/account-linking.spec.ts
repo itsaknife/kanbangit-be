@@ -326,7 +326,7 @@ describe('OAuth login/link HTTP state and session handling', () => {
         expect.objectContaining({ provider }),
         undefined,
       );
-      expect(r.headers.location).toBe('http://frontend.test/projects');
+      expect(r.headers.location).toBe('http://frontend.test/workspace');
       expect(String(r.headers['set-cookie']).includes('session=')).toBe(true);
     });
   }

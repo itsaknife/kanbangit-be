@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { IsString, IsOptional, Length, Matches } from 'class-validator';
+import { IsBoolean, IsString, IsOptional, Length, Matches } from 'class-validator';
 import { randomUUID } from 'node:crypto';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
@@ -15,9 +15,19 @@ class CreateLocalProjectDto {
   @IsString() @Length(1, 100) @Matches(/\S/) name!: string;
   @IsOptional() @IsString() @Length(0, 350) description?: string;
 }
+export class GithubSyncSettingsDto {
+  @IsBoolean() enabled!: boolean;
+}
 @Controller('projects')
 @UseGuards(JwtAuthGuard)
 export class ProjectsController {
+  @Patch(':repoId/github-sync') syncSettings(
+    @CurrentUser() user: User,
+    @Param('repoId', ParseUUIDPipe) id: string,
+    @Body() dto: GithubSyncSettingsDto,
+  ) {
+    return this.repositories.setGithubSync(user, id, dto.enabled);
+  }
   @Patch(':repoId') rename(
     @CurrentUser() u: User,
     @Param('repoId', ParseUUIDPipe) id: string,

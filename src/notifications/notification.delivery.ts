@@ -1,5 +1,6 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import { channels, type NotificationType } from './notification.rules.js';
+import { notificationEventHash } from './notification-retention.rules.js';
 
 export interface NotificationEvent {
   userId: string;
@@ -19,6 +20,11 @@ export async function enqueueNotification(tx: Prisma.TransactionClient, event: N
     where: { repositoryId: event.repositoryId, userId: event.userId, isActive: true },
   });
   if (!member) return;
+  const receipt = await tx.notificationReceipt.findUnique({
+    where: { eventHash: notificationEventHash(event.eventKey) },
+    select: { eventHash: true },
+  });
+  if (receipt) return;
   const prefs = await tx.notificationPreference.findUnique({
     where: { userId_repositoryId: { userId: event.userId, repositoryId: event.repositoryId } },
   });

@@ -39,6 +39,7 @@ describe('notification preferences', () => {
       emailMention: false,
       emailStatus: false,
       emailDeadline: false,
+      retentionDays: null,
       projectId: 'project',
     });
     expect(access.transaction).toHaveBeenCalledWith(user, 'project', expect.any(Function));
@@ -56,6 +57,7 @@ describe('notification preferences', () => {
         userId: 'user',
         repositoryId: 'project',
         ...preferenceDefaults,
+        retentionDays: null,
         emailMention: false,
       },
       update: { emailMention: false },
@@ -66,7 +68,13 @@ describe('notification preferences', () => {
     await controller.update(user, 'project', { emailStatus: true });
     expect(tx.notificationPreference.upsert).toHaveBeenCalledWith({
       where: { userId_repositoryId: { userId: 'user', repositoryId: 'project' } },
-      create: { userId: 'user', repositoryId: 'project', ...preferenceDefaults, emailStatus: true },
+      create: {
+        userId: 'user',
+        repositoryId: 'project',
+        ...preferenceDefaults,
+        retentionDays: null,
+        emailStatus: true,
+      },
       update: { emailStatus: true },
     });
   });
@@ -75,6 +83,14 @@ describe('notification preferences', () => {
     access.transaction.mockRejectedValueOnce(new Error('inactive member'));
     await expect(controller.get(user, 'project')).rejects.toThrow('inactive member');
     expect(tx.notificationPreference.findUnique).not.toHaveBeenCalled();
+  });
+  it('denies retention changes by nonmembers before persisting any policy', async () => {
+    const { controller, access, tx } = fixture();
+    access.transaction.mockRejectedValueOnce(new Error('inactive member'));
+    await expect(controller.update(user, 'project', { retentionDays: 7 })).rejects.toThrow(
+      'inactive member',
+    );
+    expect(tx.notificationPreference.upsert).not.toHaveBeenCalled();
   });
   it('validates real boolean patches rather than truthy strings', () => {
     expect(
@@ -85,4 +101,28 @@ describe('notification preferences', () => {
       validateSync(Object.assign(new NotificationPreferencesDto(), { emailDeadline: false })),
     ).toEqual([]);
   });
+  it.each([null, 7, 14, 30, 90])(
+    'accepts retention %s without changing other users, projects or channels',
+    async (retentionDays) => {
+      const { controller, tx } = fixture();
+      const body = Object.assign(new NotificationPreferencesDto(), { retentionDays });
+      expect(validateSync(body)).toEqual([]);
+      await controller.update(user, 'project', body);
+      expect(tx.notificationPreference.upsert).toHaveBeenCalledWith({
+        where: { userId_repositoryId: { userId: 'user', repositoryId: 'project' } },
+        create: { userId: 'user', repositoryId: 'project', ...preferenceDefaults, retentionDays },
+        update: { retentionDays },
+      });
+    },
+  );
+  it.each([0, -1, 28, 7.5, '7', true])(
+    'rejects unsupported retention %s through validation and direct calls',
+    async (retentionDays) => {
+      const { controller, tx } = fixture();
+      const body = Object.assign(new NotificationPreferencesDto(), { retentionDays });
+      expect(validateSync(body)).toHaveLength(1);
+      expect(() => controller.update(user, 'project', body)).toThrow();
+      expect(tx.notificationPreference.upsert).not.toHaveBeenCalled();
+    },
+  );
 });

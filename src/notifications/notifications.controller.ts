@@ -10,6 +10,8 @@ import {
   Body,
   Delete,
   BadRequestException,
+  Query,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
@@ -20,6 +22,16 @@ import { DeleteNotificationsDto } from './delete-notifications.dto.js';
 @UseGuards(JwtAuthGuard)
 export class NotificationsController {
   constructor(private readonly prisma: PrismaService) {}
+  private async assertProjectMember(user: User, projectId?: string) {
+    if (
+      projectId &&
+      !(await this.prisma.repositoryMember.findFirst({
+        where: { repositoryId: projectId, userId: user.id, isActive: true },
+        select: { id: true },
+      }))
+    )
+      throw new ForbiddenException('Bạn không có quyền truy cập Project');
+  }
   @Delete() async removeMany(@CurrentUser() user: User, @Body() dto: DeleteNotificationsDto) {
     if (dto.scope !== 'ALL' && dto.scope !== 'SELECTED')
       throw new BadRequestException('Phạm vi xóa không hợp lệ');
@@ -27,11 +39,13 @@ export class NotificationsController {
       throw new BadRequestException('Cần chọn ít nhất một thông báo');
     if (dto.scope === 'ALL' && dto.ids !== undefined)
       throw new BadRequestException('Không gửi ids khi xóa tất cả');
+    await this.assertProjectMember(user, dto.projectId);
     // Dismiss the in-app entry while preserving event deduplication and email delivery history.
     const result = await this.prisma.notification.updateMany({
       where: {
         userId: user.id,
         inApp: true,
+        ...(dto.projectId ? { repositoryId: dto.projectId } : {}),
         ...(dto.scope === 'SELECTED' ? { id: { in: dto.ids } } : {}),
       },
       data: { inApp: false },
@@ -46,7 +60,10 @@ export class NotificationsController {
     if (!result.count) throw new NotFoundException('Không tìm thấy thông báo');
     return { id };
   }
-  @Get() async list(@CurrentUser() user: User) {
+  private async visibleWhere(
+    user: User,
+    projectId?: string,
+  ): Promise<Prisma.NotificationWhereInput> {
     // Membership is rechecked so revoked access never leaks old issue titles.
     const memberships = await this.prisma.repositoryMember.findMany({
       where: { userId: user.id, isActive: true },
@@ -55,7 +72,11 @@ export class NotificationsController {
     const where: Prisma.NotificationWhereInput = {
       userId: user.id,
       inApp: true,
-      repositoryId: { in: memberships.map((m) => m.repositoryId) },
+      repositoryId: {
+        in: memberships
+          .filter((m) => !projectId || m.repositoryId === projectId)
+          .map((m) => m.repositoryId),
+      },
       OR: [
         { type: { in: ['MENTION', 'PROJECT_MEMBER'] } },
         {
@@ -68,6 +89,22 @@ export class NotificationsController {
         },
       ],
     };
+    return where;
+  }
+  @Get('counts') async counts(@CurrentUser() user: User) {
+    const where = await this.visibleWhere(user);
+    const groups = await this.prisma.notification.groupBy({
+      by: ['repositoryId'],
+      where: { ...where, readAt: null },
+      _count: { _all: true },
+    });
+    return Object.fromEntries(groups.map((row) => [row.repositoryId, row._count._all]));
+  }
+  @Get() async list(
+    @CurrentUser() user: User,
+    @Query('projectId', new ParseUUIDPipe({ optional: true })) projectId?: string,
+  ) {
+    const where = await this.visibleWhere(user, projectId);
     const [rows, unreadCount] = await Promise.all([
       this.prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, take: 100 }),
       this.prisma.notification.count({ where: { ...where, readAt: null } }),
@@ -89,9 +126,13 @@ export class NotificationsController {
     if (!result.count) throw new NotFoundException('Không tìm thấy thông báo');
     return { id };
   }
-  @Post('read-all') async readAll(@CurrentUser() user: User) {
+  @Post('read-all') async readAll(
+    @CurrentUser() user: User,
+    @Query('projectId', new ParseUUIDPipe({ optional: true })) projectId?: string,
+  ) {
+    await this.assertProjectMember(user, projectId);
     await this.prisma.notification.updateMany({
-      where: { userId: user.id, readAt: null },
+      where: { userId: user.id, readAt: null, ...(projectId ? { repositoryId: projectId } : {}) },
       data: { readAt: new Date() },
     });
     return { success: true };

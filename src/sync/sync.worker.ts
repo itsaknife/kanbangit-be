@@ -72,7 +72,7 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
       this.prisma.syncJob.findMany({
         where: {
           issue: { deletedAt: null },
-          repository: { providerType: 'GITHUB' },
+          repository: { providerType: 'GITHUB', githubSyncEnabled: true },
           OR: [
             { status: { in: ['PENDING', 'PROCESSING'] } },
             { status: 'RETRY_WAIT', nextRetryAt: { lte: new Date() } },
@@ -155,6 +155,8 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
       )
         return null;
       const repository = await tx.repository.findUniqueOrThrow({ where: { id: job.repositoryId } });
+      // A job selected before pause must not consume a retry or start another request.
+      if (repository.githubSyncEnabled === false) return null;
       const issue = await tx.issue.findUniqueOrThrow({ where: { id: job.issueId } });
       if (issue.deletedAt) {
         await tx.syncJob.update({

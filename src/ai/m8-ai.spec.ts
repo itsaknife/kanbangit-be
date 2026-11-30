@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { ConfigService } from '@nestjs/config';
 import { ForbiddenException } from '@nestjs/common';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+afterEach(() => vi.useRealTimers());
 import { GeminiService, EMBEDDING_DIMENSIONS } from './gemini.service.js';
 import { DuplicateService } from './duplicate.service.js';
 import { EmbeddingService, toVectorLiteral } from './embedding.service.js';
@@ -336,6 +337,8 @@ describe('M8 Owner progress summary', () => {
     expect(f.prisma.weeklySummary.create).not.toHaveBeenCalled();
   });
   it('uses local assignee identity and status history rather than GitHub closedAt and JSON snapshots', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-24T06:00:00Z'));
     const f = summaryFixture();
     const result = await f.service.generate(
       { id: 'owner' } as User,

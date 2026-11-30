@@ -36,7 +36,8 @@ export class SyncService {
       lastError: job?.lastError ?? null,
       nextRetryAt: job?.nextRetryAt?.toISOString() ?? null,
       jobStatus: job?.status ?? null,
-      canRetry: member.role === 'OWNER',
+      githubSyncEnabled: connected.githubSyncEnabled,
+      canRetry: member.role === 'OWNER' && connected.githubSyncEnabled !== false,
     };
   }
 
@@ -75,6 +76,7 @@ export class SyncService {
         };
       }),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      githubSyncEnabled: connected.githubSyncEnabled,
     };
   }
 
@@ -83,6 +85,9 @@ export class SyncService {
     if (connected.providerType !== 'GITHUB')
       throw new BadRequestException('Project local không có GitHub Sync');
     const rows = await this.access.ownerTransaction(user, repoId, async (tx) => {
+      const project = await tx.repository.findUniqueOrThrow({ where: { id: repoId } });
+      if (project.githubSyncEnabled === false)
+        throw new BadRequestException('GitHub Sync đang tạm dừng');
       const issues = await tx.issue.findMany({
         where: {
           repoId,

@@ -6,9 +6,11 @@ import {
   IsIn,
   IsUUID,
   ValidateIf,
+  IsOptional,
 } from 'class-validator';
 
 export class DeleteNotificationsDto {
+  @IsOptional() @IsUUID() projectId?: string;
   @IsIn(['ALL', 'SELECTED']) scope!: 'ALL' | 'SELECTED';
   @ValidateIf(
     (value: DeleteNotificationsDto) => value.scope === 'SELECTED' || value.ids !== undefined,

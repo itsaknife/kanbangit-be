@@ -153,7 +153,11 @@ function createFakePrisma() {
     },
     issueStatusHistory: { create: vi.fn(async ({ data }: any) => data) },
     notificationEmailOutbox: { updateMany: vi.fn(async () => ({ count: 0 })) },
-    notificationPreference: { findUnique: vi.fn(async () => null) },
+    notificationPreference: {
+      findUnique: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
+    },
+    notificationReceipt: { findUnique: vi.fn(async () => null) },
     notification: {
       createMany: vi.fn(async () => ({ count: 1 })),
       findUniqueOrThrow: vi.fn(async () => ({ id: 'notification-id' })),

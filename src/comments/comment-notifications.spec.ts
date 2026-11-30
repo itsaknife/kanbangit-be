@@ -41,6 +41,7 @@ describe('mention integration with M7 channels', () => {
         findUnique: vi.fn(async () => ({ mention: true, emailMention: false })),
       },
       notification: { createMany: vi.fn(async () => ({ count: 1 })) },
+      notificationReceipt: { findUnique: vi.fn(async () => null) },
       notificationEmailOutbox: { create: vi.fn() },
     };
     const access = {

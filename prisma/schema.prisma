@@ -34,6 +34,7 @@ model User {
   mentions CommentMention[]
   notifications Notification[]
   notificationPrefs NotificationPreference[]
+  notificationReceipts NotificationReceipt[]
   projectInvitationsSent ProjectInvitation[] @relation("InvitationSender")
   projectInvitationsAccepted ProjectInvitation[] @relation("InvitationAccepter")
 }
@@ -64,6 +65,7 @@ model AuthIdentity {
  @@index([email])
 }
 model Repository {
+  githubSyncEnabled Boolean @default(true)
   displayName String?
  providerType ProjectProvider @default(GITHUB)
   id            String   @id @default(uuid())
@@ -91,6 +93,7 @@ model Repository {
   webhookEvents WebhookEvent[]
   notifications Notification[]
   notificationPrefs NotificationPreference[]
+  notificationReceipts NotificationReceipt[]
   invitations ProjectInvitation[]
 }
 
@@ -364,6 +367,18 @@ model Notification {
   createdAt DateTime @default(now())
   @@unique([commentId, userId])
   @@index([userId, createdAt])
+  @@index([userId, repositoryId, createdAt])
+}
+
+// Compact deduplication after notification content/outbox has expired.
+model NotificationReceipt {
+  eventHash String @id @db.Char(64)
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  repositoryId String @map("projectId")
+  repository Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  @@index([userId, repositoryId])
+  @@index([repositoryId])
 }
 
 model NotificationPreference {
@@ -380,6 +395,8 @@ model NotificationPreference {
   emailMention Boolean @default(false)
   emailStatus Boolean @default(false)
   emailDeadline Boolean @default(false)
+  // null disables automatic cleanup; SQL CHECK restricts enabled policies.
+  retentionDays Int?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@unique([userId, repositoryId])

@@ -15,6 +15,16 @@ import { MembersService } from './members.service.js';
 import { isDeletedAccount } from '../auth/deleted-account.js';
 @Injectable()
 export class RepositoriesService {
+  async setGithubSync(user: User, repoId: string, enabled: boolean) {
+    if (typeof enabled !== 'boolean') throw new BadRequestException('Invalid sync setting');
+    await this.access.ownerTransaction(user, repoId, async (tx) => {
+      const project = await tx.repository.findUniqueOrThrow({ where: { id: repoId } });
+      if (project.providerType !== 'GITHUB')
+        throw new BadRequestException('Project local không có GitHub Sync');
+      await tx.repository.update({ where: { id: repoId }, data: { githubSyncEnabled: enabled } });
+    });
+    return this.get(user, repoId);
+  }
   async rename(user: User, repoId: string, name: string) {
     await this.access.ownerTransaction(user, repoId, async (tx) => {
       await tx.repository.update({ where: { id: repoId }, data: { displayName: name.trim() } });
@@ -69,6 +79,7 @@ export class RepositoriesService {
       id: connected.id,
       githubId: connected.githubId?.toString() ?? null,
       providerType: connected.providerType,
+      githubSyncEnabled: connected.githubSyncEnabled,
       name: connected.name,
       displayName: connected.displayName ?? connected.fullName,
       owner: connected.owner,

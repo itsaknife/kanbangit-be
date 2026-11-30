@@ -3,7 +3,12 @@ import { validateSync } from 'class-validator';
 import { RepositoriesService } from './repositories.service.js';
 import { RenameProjectDto, DeleteProjectDto } from './dto/core-repository.dto.js';
 function fixture(owner = true) {
-  const project = { id: 'project', displayName: 'Internal name', fullName: 'owner/repo' };
+  const project = {
+    id: 'project',
+    displayName: 'Internal name',
+    fullName: 'owner/repo',
+    providerType: 'GITHUB',
+  };
   const tx = {
     repository: { findUniqueOrThrow: vi.fn(async () => project), update: vi.fn(), delete: vi.fn() },
     issue: { updateMany: vi.fn(), deleteMany: vi.fn() },
@@ -26,6 +31,39 @@ function fixture(owner = true) {
   return { service, tx, github };
 }
 describe('Project settings', () => {
+  it('only updates the outbound flag, with no GitHub calls or changes to jobs', async () => {
+    const f = fixture();
+    await f.service.setGithubSync({} as never, 'project', false);
+    expect(f.tx.repository.update).toHaveBeenCalledWith({
+      where: { id: 'project' },
+      data: { githubSyncEnabled: false },
+    });
+    await f.service.setGithubSync({} as never, 'project', true);
+    expect(f.tx.repository.update).toHaveBeenLastCalledWith({
+      where: { id: 'project' },
+      data: { githubSyncEnabled: true },
+    });
+    expect(f.github.updateRepo).not.toHaveBeenCalled();
+  });
+  it('rejects outbound changes for Members, local Projects, and non-boolean values', async () => {
+    const f = fixture(false);
+    await expect(f.service.setGithubSync({} as never, 'project', false)).rejects.toThrow(
+      'Forbidden',
+    );
+    expect(f.tx.repository.update).not.toHaveBeenCalled();
+    const local = fixture();
+    local.tx.repository.findUniqueOrThrow.mockResolvedValue({
+      id: 'project',
+      displayName: '',
+      fullName: '',
+      providerType: 'KANBANGIT',
+    });
+    await expect(local.service.setGithubSync({} as never, 'project', false)).rejects.toThrow();
+    await expect(
+      local.service.setGithubSync({} as never, 'project', 'false' as never),
+    ).rejects.toThrow();
+    expect(local.tx.repository.update).not.toHaveBeenCalled();
+  });
   it('updates only the local display name, never GitHub identifiers', async () => {
     const f = fixture();
     await f.service.rename({} as never, 'project', '  New name  ');

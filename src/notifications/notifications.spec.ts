@@ -46,6 +46,9 @@ function database() {
       }),
       findUniqueOrThrow: vi.fn(async () => ({ id: 'notification' })),
     },
+    notificationReceipt: {
+      findUnique: vi.fn(async (): Promise<{ eventHash: string } | null> => null),
+    },
     notificationEmailOutbox: { create: vi.fn(), updateMany: vi.fn(async () => ({ count: 1 })) },
     issue: {
       findMany: vi.fn(async () => [{ id: 'issue', repoId: 'project' }]),
@@ -166,6 +169,13 @@ describe('M7 notification channel delivery', () => {
     await enqueueNotification(db as unknown as Prisma.TransactionClient, event);
     expect(db.events.size).toBe(1);
     expect(db.notificationEmailOutbox.create).toHaveBeenCalledTimes(1);
+  });
+  it('does not recreate expired events or resend email after content has been purged', async () => {
+    const db = database();
+    db.notificationReceipt.findUnique.mockResolvedValue({ eventHash: 'stored-hash' });
+    await enqueueNotification(db as unknown as Prisma.TransactionClient, event);
+    expect(db.notification.createMany).not.toHaveBeenCalled();
+    expect(db.notificationEmailOutbox.create).not.toHaveBeenCalled();
   });
   it('can disable in-app and email independently', async () => {
     const db = database();

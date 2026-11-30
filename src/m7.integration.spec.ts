@@ -24,6 +24,9 @@ import { ProjectMembersService } from './project-members/project-members.service
 import { IssuesService } from './issues/issues.service.js';
 import { IssueDeletionService } from './issues/issue-deletion.service.js';
 import { NotificationsService } from './notifications/notifications.service.js';
+import { NotificationRetentionWorker } from './notifications/notification-retention.worker.js';
+import { enqueueNotification } from './notifications/notification.delivery.js';
+import { notificationEventHash } from './notifications/notification-retention.rules.js';
 
 // Opt in explicitly. Every application query uses a disposable schema, including
 // raw SQL in services/triggers. No server or background timer is started.
@@ -423,6 +426,81 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
       expect(
         (await new NotificationsController(db as PrismaService).list(f.member)).data,
       ).toHaveLength(0);
+    });
+
+    it('physically purges expired content/outbox without replaying events or touching other scopes and live email leases', async () => {
+      const f = await fixture(),
+        other = await fixture();
+      const worker = new NotificationRetentionWorker(
+        db as PrismaService,
+        new ConfigService() as ConfigService<Env, true>,
+      );
+      const now = new Date('2026-11-24T06:00:00Z');
+      const cutoff = new Date('2026-11-17T06:00:00Z');
+      await preferences.update(f.member, f.project.id, { retentionDays: 7 });
+      const create = (eventKey: string, extra = {}) =>
+        db.notification.create({
+          data: {
+            userId: f.member.id,
+            repositoryId: f.project.id,
+            type: 'STATUS',
+            eventKey,
+            title: 'Expired content',
+            message: 'No longer retained',
+            createdAt: new Date(cutoff.getTime() - 1),
+            ...extra,
+          },
+        });
+      const expired = await create(randomUUID());
+      const dismissed = await create(randomUUID(), { inApp: false });
+      const boundary = await create(randomUUID(), { createdAt: cutoff });
+      const pending = await create(randomUUID());
+      const processing = await create(randomUUID());
+      const otherUser = await create(randomUUID(), { userId: f.owner.id });
+      const otherProject = await create(randomUUID(), { repositoryId: other.project.id });
+      await db.notificationEmailOutbox.create({ data: { notificationId: pending.id } });
+      await db.notificationEmailOutbox.create({
+        data: {
+          notificationId: processing.id,
+          status: 'PROCESSING',
+          leaseToken: randomUUID(),
+          leaseUntil: new Date(now.getTime() + 120000),
+        },
+      });
+      expect(await worker.cleanup(f.member.id, f.project.id, now)).toBe(3);
+      expect(
+        await db.notification.count({
+          where: { id: { in: [expired.id, dismissed.id, pending.id] } },
+        }),
+      ).toBe(0);
+      expect(
+        await db.notificationEmailOutbox.count({ where: { notificationId: pending.id } }),
+      ).toBe(0);
+      expect(
+        await db.notification.count({
+          where: { id: { in: [boundary.id, processing.id, otherUser.id, otherProject.id] } },
+        }),
+      ).toBe(4);
+      expect(
+        await db.notificationReceipt.findUnique({
+          where: { eventHash: notificationEventHash(expired.eventKey!) },
+        }),
+      ).not.toBeNull();
+      await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Repository" WHERE id=${f.project.id} FOR UPDATE`;
+        await enqueueNotification(tx, {
+          userId: f.member.id,
+          repositoryId: f.project.id,
+          type: 'STATUS',
+          eventKey: expired.eventKey!,
+          title: 'Replay',
+          message: 'Replay',
+        });
+      });
+      expect(await db.notification.count({ where: { eventKey: expired.eventKey } })).toBe(0);
+      await preferences.update(f.member, f.project.id, { retentionDays: null });
+      expect(await worker.cleanup(f.member.id, f.project.id, new Date('2027-01-01'))).toBe(0);
+      expect(await db.notification.findUnique({ where: { id: boundary.id } })).not.toBeNull();
     });
 
     it('schedules at 08:00 Vietnam, once per deadline stage, retains Paused and cancels terminal deadlines', async () => {

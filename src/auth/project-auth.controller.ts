@@ -105,7 +105,7 @@ export class ProjectAuthController {
         maxAge: 7 * 86400000,
       });
       res.redirect(
-        `${this.frontend()}${linkUserId ? '/settings?result=ACCOUNT_LINK_SUCCESS' : '/projects'}`,
+        `${this.frontend()}${linkUserId ? '/settings?result=ACCOUNT_LINK_SUCCESS' : '/workspace'}`,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : '';

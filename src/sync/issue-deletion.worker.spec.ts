@@ -90,6 +90,26 @@ function fixture() {
 }
 
 describe('hidden issues and GitHub worker', () => {
+  it('resumes the original paused job without creating a duplicate or resetting retries', async () => {
+    const f = fixture();
+    const project = await f.tx.repository.findUniqueOrThrow();
+    const paused = { ...project, githubSyncEnabled: false };
+    f.tx.repository.findUniqueOrThrow.mockResolvedValue(paused);
+    f.job.retryCount = 2;
+    try {
+      await f.worker.process('job');
+      expect(f.github.updateIssue).not.toHaveBeenCalled();
+      expect(f.job.status).toBe('PENDING');
+      paused.githubSyncEnabled = true;
+      await f.worker.process('job');
+      expect(f.github.updateIssue).toHaveBeenCalledTimes(1);
+      expect(f.github.createIssue).not.toHaveBeenCalled();
+      expect(f.job.status).toBe('SUCCEEDED');
+      expect(f.job.retryCount).toBe(2);
+    } finally {
+      await f.worker.onModuleDestroy();
+    }
+  });
   it.each(['PENDING', 'PROCESSING', 'RETRY_WAIT'])(
     'does not claim a %s job after its project is paused, preserving retry state',
     async (status) => {

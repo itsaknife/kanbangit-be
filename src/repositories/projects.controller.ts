@@ -1,5 +1,18 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsString, IsOptional, Length, Matches } from 'class-validator';
+import {
+  IsBoolean,
+  IsString,
+  IsOptional,
+  Length,
+  Matches,
+  IsUUID,
+  IsArray,
+  ArrayNotEmpty,
+  ArrayMaxSize,
+  ArrayUnique,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { randomUUID } from 'node:crypto';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
@@ -21,9 +34,28 @@ export class GithubSyncSettingsDto {
 export class MemberIssuePermissionDto {
   @IsBoolean() canDeleteIssues!: boolean;
 }
+export class MemberIssuePermissionChangeDto extends MemberIssuePermissionDto {
+  @IsUUID() memberId!: string;
+}
+export class BatchMemberIssuePermissionsDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(500)
+  @ArrayUnique((change: MemberIssuePermissionChangeDto) => change?.memberId)
+  @ValidateNested({ each: true })
+  @Type(() => MemberIssuePermissionChangeDto)
+  changes!: MemberIssuePermissionChangeDto[];
+}
 @Controller('projects')
 @UseGuards(JwtAuthGuard)
 export class ProjectsController {
+  @Patch(':repoId/members/permissions') batchPermissions(
+    @CurrentUser() user: User,
+    @Param('repoId', ParseUUIDPipe) id: string,
+    @Body() dto: BatchMemberIssuePermissionsDto,
+  ) {
+    return this.repositories.setIssueDeletePermissions(user, id, dto.changes);
+  }
   @Patch(':repoId/members/:memberId/permissions') permissions(
     @CurrentUser() user: User,
     @Param('repoId', ParseUUIDPipe) id: string,

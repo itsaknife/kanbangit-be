@@ -15,6 +15,53 @@ import { MembersService } from './members.service.js';
 import { isDeletedAccount } from '../auth/deleted-account.js';
 @Injectable()
 export class RepositoriesService {
+  async setIssueDeletePermissions(
+    user: User,
+    repoId: string,
+    changes: { memberId: string; canDeleteIssues: boolean }[],
+  ) {
+    if (
+      !Array.isArray(changes) ||
+      !changes.length ||
+      changes.length > 500 ||
+      changes.some(
+        (change) =>
+          !change ||
+          typeof change.memberId !== 'string' ||
+          typeof change.canDeleteIssues !== 'boolean',
+      ) ||
+      new Set(changes.map((change) => change.memberId)).size !== changes.length
+    )
+      throw new BadRequestException('Invalid permission changes');
+    await this.access.ownerTransaction(user, repoId, async (tx) => {
+      const members = await tx.repositoryMember.findMany({
+        where: {
+          id: { in: changes.map((change) => change.memberId) },
+          repositoryId: repoId,
+          role: 'MEMBER',
+          isActive: true,
+          userId: { not: null },
+        },
+        select: { id: true },
+      });
+      if (members.length !== changes.length)
+        throw new BadRequestException(
+          'Danh sách thành viên đã thay đổi; chỉ cấp quyền cho Member đang hoạt động trong Project',
+        );
+      for (const enabled of [true, false]) {
+        const ids = changes
+          .filter((change) => change.canDeleteIssues === enabled)
+          .map((change) => change.memberId);
+        if (ids.length)
+          await tx.repositoryMember.updateMany({
+            where: { repositoryId: repoId, id: { in: ids } },
+            data: { canDeleteIssues: enabled },
+          });
+      }
+    });
+    this.members.permissionsChanged(repoId);
+    return this.members.list(repoId);
+  }
   async setIssueDeletePermission(user: User, repoId: string, memberId: string, enabled: boolean) {
     if (typeof enabled !== 'boolean') throw new BadRequestException('Invalid permission');
     await this.access.ownerTransaction(user, repoId, async (tx) => {

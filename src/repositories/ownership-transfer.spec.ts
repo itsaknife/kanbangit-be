@@ -28,6 +28,7 @@ function fixture(providerType = 'KANBANGIT') {
       repositoryId: projectId,
       userId: 'owner' as string | null,
       role: 'OWNER',
+      canDeleteIssues: false,
       isActive: true,
       user: { id: 'owner', login: 'owner' } as { id: string; login: string } | null,
     },
@@ -36,6 +37,7 @@ function fixture(providerType = 'KANBANGIT') {
       repositoryId: projectId,
       userId: 'successor',
       role: 'MEMBER',
+      canDeleteIssues: false,
       isActive: true,
       user: { id: 'successor', login: 'successor' },
     },
@@ -47,6 +49,16 @@ function fixture(providerType = 'KANBANGIT') {
       update: vi.fn(async ({ data }) => Object.assign(project, data)),
     },
     repositoryMember: {
+      findMany: vi.fn(async ({ where }) =>
+        people.filter(
+          (member) =>
+            where.id.in.includes(member.id) &&
+            member.repositoryId === where.repositoryId &&
+            member.role === where.role &&
+            member.isActive &&
+            member.userId !== null,
+        ),
+      ),
       findUnique: vi.fn(
         async ({ where }) =>
           people.find(
@@ -67,7 +79,15 @@ function fixture(providerType = 'KANBANGIT') {
               member.userId !== where.userId.not,
           ) ?? null,
       ),
-      updateMany: vi.fn(async () => {
+      updateMany: vi.fn(async ({ where, data }) => {
+        if (typeof data.canDeleteIssues === 'boolean' && where.id) {
+          const matched = people.filter(
+            (member) =>
+              where.id.in.includes(member.id) && member.repositoryId === where.repositoryId,
+          );
+          matched.forEach((member) => Object.assign(member, data));
+          return { count: matched.length };
+        }
         people
           .filter((member) => member.role === 'OWNER')
           .forEach((member) => {
@@ -84,13 +104,13 @@ function fixture(providerType = 'KANBANGIT') {
   };
   const prisma = {
     $transaction: vi.fn(async (operation) => {
-      const snapshot = people.map((member) => member.role),
+      const snapshot = people.map((member) => ({ ...member })),
         connector = project.connectedById;
       try {
         return await operation(tx);
       } catch (error) {
         people.forEach((member, index) => {
-          member.role = snapshot[index];
+          Object.assign(member, snapshot[index]);
         });
         project.connectedById = connector;
         throw error;
@@ -111,6 +131,131 @@ function fixture(providerType = 'KANBANGIT') {
 }
 
 describe('Member issue deletion grants', () => {
+  it.each(['GITHUB', 'KANBANGIT'])(
+    'saves mixed grants in one locked transaction for %s',
+    async (provider) => {
+      const f = fixture(provider);
+      f.people.push({ ...f.people[1], id: 'third', userId: 'third', canDeleteIssues: true });
+      await f.service.setIssueDeletePermissions(actor, projectId, [
+        { memberId: targetId, canDeleteIssues: true },
+        { memberId: 'third', canDeleteIssues: false },
+      ]);
+      expect(f.prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(f.tx.$queryRaw).toHaveBeenCalled();
+      expect(f.people.slice(1).map((m) => m.canDeleteIssues)).toEqual([true, false]);
+      expect(f.members.permissionsChanged).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('validates the entire batch before writing and rejects Members and duplicate IDs', async () => {
+    const f = fixture();
+    await expect(
+      f.service.setIssueDeletePermissions(actor, projectId, [
+        { memberId: targetId, canDeleteIssues: true },
+        { memberId: 'foreign', canDeleteIssues: false },
+      ]),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      f.service.setIssueDeletePermissions(actor, projectId, [
+        { memberId: targetId, canDeleteIssues: true },
+        { memberId: targetId, canDeleteIssues: false },
+      ]),
+    ).rejects.toMatchObject({ status: 400 });
+    f.people[0].role = 'MEMBER';
+    await expect(
+      f.service.setIssueDeletePermissions(actor, projectId, [
+        { memberId: targetId, canDeleteIssues: true },
+      ]),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(f.tx.repositoryMember.updateMany).not.toHaveBeenCalled();
+    expect(f.members.permissionsChanged).not.toHaveBeenCalled();
+  });
+  it('rolls back all grants when a grouped write fails', async () => {
+    const f = fixture();
+    f.people.push({ ...f.people[1], id: 'third', userId: 'third', canDeleteIssues: true });
+    const write = f.tx.repositoryMember.updateMany.getMockImplementation()!;
+    f.tx.repositoryMember.updateMany
+      .mockImplementationOnce(write)
+      .mockRejectedValueOnce(Error('write failed'));
+    await expect(
+      f.service.setIssueDeletePermissions(actor, projectId, [
+        { memberId: targetId, canDeleteIssues: true },
+        { memberId: 'third', canDeleteIssues: false },
+      ]),
+    ).rejects.toThrow('write failed');
+    expect(f.people.slice(1).map((m) => m.canDeleteIssues)).toEqual([false, true]);
+    expect(f.members.permissionsChanged).not.toHaveBeenCalled();
+  });
+  it('enforces active Owner access and strict HTTP validation on outbound sync settings', async () => {
+    const f = fixture('GITHUB');
+    vi.spyOn(f.service, 'get').mockImplementation(async () => f.project as never);
+    const module = await Test.createTestingModule({
+      controllers: [ProjectsController],
+      providers: [
+        { provide: RepositoriesService, useValue: f.service },
+        { provide: PrismaService, useValue: f.prisma },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate(context: ExecutionContext) {
+          const req = context.switchToHttp().getRequest();
+          req.user = req.headers.authorization === 'outsider' ? { id: 'outsider' } : actor;
+          return Boolean(req.headers.authorization);
+        },
+      })
+      .compile();
+    const app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    try {
+      const api = request(app.getHttpServer()),
+        url = `/projects/${projectId}/github-sync`;
+      expect((await api.patch(url).send({ enabled: false })).status).toBe(403);
+      expect(
+        (await api.patch(url).set('Authorization', 'outsider').send({ enabled: false })).status,
+      ).toBe(403);
+      for (const body of [
+        {},
+        { enabled: 'false' },
+        { enabled: null },
+        { enabled: 0 },
+        { enabled: false, role: 'OWNER' },
+      ])
+        expect((await api.patch(url).set('Authorization', 'owner').send(body)).status).toBe(400);
+      expect(
+        (
+          await api
+            .patch('/projects/bad/github-sync')
+            .set('Authorization', 'owner')
+            .send({ enabled: false })
+        ).status,
+      ).toBe(400);
+      expect(f.tx.repository.update).not.toHaveBeenCalled();
+      for (const enabled of [false, true]) {
+        const response = await api.patch(url).set('Authorization', 'owner').send({ enabled });
+        expect(response.status).toBe(200);
+        expect(response.body.githubSyncEnabled).toBe(enabled);
+      }
+      f.people[0].role = 'MEMBER';
+      expect(
+        (await api.patch(url).set('Authorization', 'owner').send({ enabled: false })).status,
+      ).toBe(403);
+      f.people[0].role = 'OWNER';
+      f.people[0].isActive = false;
+      expect(
+        (await api.patch(url).set('Authorization', 'owner').send({ enabled: false })).status,
+      ).toBe(403);
+      f.people[0].isActive = true;
+      f.project.providerType = 'KANBANGIT';
+      expect(
+        (await api.patch(url).set('Authorization', 'owner').send({ enabled: false })).status,
+      ).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
   it('validates authentication, UUIDs and a strict boolean on the permission endpoint', async () => {
     const f = fixture();
     const module = await Test.createTestingModule({
@@ -156,6 +301,38 @@ describe('Member issue deletion grants', () => {
         ).status,
       ).toBe(400);
       expect(f.tx.repositoryMember.update).not.toHaveBeenCalled();
+      const batchUrl = `/projects/${projectId}/members/permissions`;
+      expect(
+        (
+          await api
+            .patch(batchUrl)
+            .send({ changes: [{ memberId: targetId, canDeleteIssues: true }] })
+        ).status,
+      ).toBe(403);
+      for (const changes of [
+        [],
+        null,
+        [{ memberId: targetId, canDeleteIssues: 'true' }],
+        [{ memberId: 'bad', canDeleteIssues: true }],
+        [null],
+        [{ memberId: targetId, canDeleteIssues: true, role: 'OWNER' }],
+        [
+          { memberId: targetId, canDeleteIssues: true },
+          { memberId: targetId, canDeleteIssues: false },
+        ],
+      ]) {
+        expect(
+          (await api.patch(batchUrl).set('Authorization', 'owner').send({ changes })).status,
+        ).toBe(400);
+      }
+      const batchResponse = await api
+        .patch(batchUrl)
+        .set('Authorization', 'owner')
+        .send({ changes: [{ memberId: targetId, canDeleteIssues: false }] });
+      expect(batchResponse.status).toBe(200);
+      expect(
+        batchResponse.body.find((m: { id: string }) => m.id === targetId).canDeleteIssues,
+      ).toBe(false);
       expect(
         (await api.patch(url).set('Authorization', 'owner').send({ canDeleteIssues: true })).status,
       ).toBe(200);

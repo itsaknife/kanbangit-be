@@ -6,6 +6,9 @@ import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 
 @Injectable()
 export class MembersService {
+  permissionsChanged(repositoryId: string) {
+    this.realtime.emitCollaborationChanged(repositoryId);
+  }
   constructor(
     private readonly prisma: PrismaService,
     private readonly github: GithubService,
@@ -50,7 +53,7 @@ export class MembersService {
           repositoryId: repository.id,
           githubUserId: { notIn: members.map((member) => member.githubUserId) },
         },
-        data: { isActive: false },
+        data: { isActive: false, canDeleteIssues: false },
       });
     });
     await this.realtime.refreshRepoAccess(repository.id);

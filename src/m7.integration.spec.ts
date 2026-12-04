@@ -206,7 +206,10 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
         { queueRepo: vi.fn() } as unknown as EmbeddingService,
         notifications,
       );
-      deletion = new IssueDeletionService(access, realtime as unknown as RealtimeGateway);
+      deletion = new IssueDeletionService(
+        new CollaborationAccess(prisma),
+        realtime as unknown as RealtimeGateway,
+      );
     }, 120000);
 
     afterAll(async () => {
@@ -584,9 +587,6 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
         const before = await db.issue.findUniqueOrThrow({ where: { id: child.id } });
         const historyCount = await db.issueStatusHistory.count({ where: { issueId: child.id } });
         await notifications.scheduleDeadlines(new Date('2026-10-01T01:00:00Z'));
-        await expect(deletion.remove(f.member, f.project.id, child.id)).rejects.toMatchObject({
-          status: 403,
-        });
         await expect(deletion.remove(f.owner, f.project.id, parent.id)).rejects.toMatchObject({
           status: 409,
         });
@@ -595,7 +595,14 @@ describe.skipIf(process.env.RUN_M7_DB_TESTS !== '1')(
           deletion.remove(other.owner, other.project.id, child.id),
         ).rejects.toMatchObject({ status: 404 });
         const emitBefore = realtime.emitIssueDeleted.mock.calls.length;
-        expect(await deletion.remove(f.owner, f.project.id, child.id)).toEqual({ id: child.id });
+        await expect(deletion.remove(f.member, f.project.id, child.id)).rejects.toMatchObject({
+          status: 403,
+        });
+        await db.repositoryMember.updateMany({
+          where: { repositoryId: f.project.id, userId: f.member.id },
+          data: { canDeleteIssues: true },
+        });
+        expect(await deletion.remove(f.member, f.project.id, child.id)).toEqual({ id: child.id });
         await deletion.remove(f.owner, f.project.id, child.id);
         expect(realtime.emitIssueDeleted.mock.calls.length - emitBefore).toBe(1);
         expect(await db.issue.findUniqueOrThrow({ where: { id: child.id } })).toMatchObject({

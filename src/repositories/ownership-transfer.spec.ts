@@ -99,15 +99,122 @@ function fixture(providerType = 'KANBANGIT') {
   };
   const github = { transfer: vi.fn() };
   const access = new AccessService(github as never, prisma as unknown as PrismaService);
+  const members = { permissionsChanged: vi.fn(), list: vi.fn(async () => people) };
   const service = new RepositoriesService(
     prisma as unknown as PrismaService,
     github as never,
     access,
     {} as never,
-    {} as never,
+    members as never,
   );
-  return { project, people, tx, prisma, service, github };
+  return { project, people, tx, prisma, service, github, members };
 }
+
+describe('Member issue deletion grants', () => {
+  it('validates authentication, UUIDs and a strict boolean on the permission endpoint', async () => {
+    const f = fixture();
+    const module = await Test.createTestingModule({
+      controllers: [ProjectsController],
+      providers: [
+        { provide: RepositoriesService, useValue: f.service },
+        { provide: PrismaService, useValue: f.prisma },
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate(context: ExecutionContext) {
+          const req = context.switchToHttp().getRequest();
+          req.user = actor;
+          return req.headers.authorization === 'owner';
+        },
+      })
+      .compile();
+    const app = module.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
+    await app.init();
+    try {
+      const api = request(app.getHttpServer()),
+        url = `/projects/${projectId}/members/${targetId}/permissions`;
+      expect((await api.patch(url).send({ canDeleteIssues: true })).status).toBe(403);
+      for (const body of [
+        {},
+        { canDeleteIssues: 'true' },
+        { canDeleteIssues: null },
+        { canDeleteIssues: 1 },
+        { canDeleteIssues: true, role: 'OWNER' },
+      ]) {
+        expect((await api.patch(url).set('Authorization', 'owner').send(body)).status).toBe(400);
+      }
+      expect(
+        (
+          await api
+            .patch(`/projects/${projectId}/members/bad/permissions`)
+            .set('Authorization', 'owner')
+            .send({ canDeleteIssues: true })
+        ).status,
+      ).toBe(400);
+      expect(f.tx.repositoryMember.update).not.toHaveBeenCalled();
+      expect(
+        (await api.patch(url).set('Authorization', 'owner').send({ canDeleteIssues: true })).status,
+      ).toBe(200);
+      f.people[0].role = 'MEMBER';
+      expect(
+        (await api.patch(url).set('Authorization', 'owner').send({ canDeleteIssues: false }))
+          .status,
+      ).toBe(403);
+    } finally {
+      await app.close();
+    }
+  });
+  it.each(['GITHUB', 'KANBANGIT'])(
+    'allows the active Owner to grant and revoke in %s',
+    async (provider) => {
+      const f = fixture(provider);
+      for (const enabled of [true, false]) {
+        await f.service.setIssueDeletePermission(actor, projectId, targetId, enabled);
+        expect(f.tx.repositoryMember.update).toHaveBeenLastCalledWith({
+          where: { id: targetId },
+          data: { canDeleteIssues: enabled },
+        });
+        expect(f.tx.$queryRaw).toHaveBeenCalled();
+      }
+      expect(f.members.permissionsChanged).toHaveBeenCalledTimes(2);
+      expect(f.people.map((m) => m.role)).toEqual(['OWNER', 'MEMBER']);
+    },
+  );
+  it.each(['member', 'inactive', 'outsider'])('rejects unauthorized actor %s', async (reason) => {
+    const f = fixture();
+    if (reason === 'member') f.people[0].role = 'MEMBER';
+    if (reason === 'inactive') f.people[0].isActive = false;
+    await expect(
+      f.service.setIssueDeletePermission(
+        reason === 'outsider' ? ({ id: 'outsider' } as User) : actor,
+        projectId,
+        targetId,
+        true,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(f.tx.repositoryMember.update).not.toHaveBeenCalled();
+    expect(f.members.permissionsChanged).not.toHaveBeenCalled();
+  });
+  it.each(['owner', 'inactive', 'unlinked', 'foreign'])(
+    'rejects invalid target %s',
+    async (reason) => {
+      const f = fixture(),
+        target = f.people[1];
+      if (reason === 'owner') target.role = 'OWNER';
+      if (reason === 'inactive') target.isActive = false;
+      if (reason === 'unlinked') target.userId = null;
+      if (reason === 'foreign') target.repositoryId = 'other';
+      await expect(
+        f.service.setIssueDeletePermission(actor, projectId, targetId, true),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(f.tx.repositoryMember.update).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('M8 ownership transfer confirmation', () => {
   it.each(['', 'owner/repo', 'internal name', 'Internal name ', undefined])(

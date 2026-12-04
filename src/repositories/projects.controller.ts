@@ -18,9 +18,20 @@ class CreateLocalProjectDto {
 export class GithubSyncSettingsDto {
   @IsBoolean() enabled!: boolean;
 }
+export class MemberIssuePermissionDto {
+  @IsBoolean() canDeleteIssues!: boolean;
+}
 @Controller('projects')
 @UseGuards(JwtAuthGuard)
 export class ProjectsController {
+  @Patch(':repoId/members/:memberId/permissions') permissions(
+    @CurrentUser() user: User,
+    @Param('repoId', ParseUUIDPipe) id: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Body() dto: MemberIssuePermissionDto,
+  ) {
+    return this.repositories.setIssueDeletePermission(user, id, memberId, dto.canDeleteIssues);
+  }
   @Patch(':repoId/github-sync') syncSettings(
     @CurrentUser() user: User,
     @Param('repoId', ParseUUIDPipe) id: string,

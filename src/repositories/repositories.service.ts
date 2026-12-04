@@ -15,6 +15,30 @@ import { MembersService } from './members.service.js';
 import { isDeletedAccount } from '../auth/deleted-account.js';
 @Injectable()
 export class RepositoriesService {
+  async setIssueDeletePermission(user: User, repoId: string, memberId: string, enabled: boolean) {
+    if (typeof enabled !== 'boolean') throw new BadRequestException('Invalid permission');
+    await this.access.ownerTransaction(user, repoId, async (tx) => {
+      const member = await tx.repositoryMember.findFirst({
+        where: {
+          id: memberId,
+          repositoryId: repoId,
+          isActive: true,
+          role: 'MEMBER',
+          userId: { not: null },
+        },
+      });
+      if (!member)
+        throw new BadRequestException(
+          'Chỉ cấp quyền cho Member đang hoạt động, đã liên kết tài khoản trong Project',
+        );
+      await tx.repositoryMember.update({
+        where: { id: memberId },
+        data: { canDeleteIssues: enabled },
+      });
+    });
+    this.members.permissionsChanged(repoId);
+    return this.members.list(repoId);
+  }
   async setGithubSync(user: User, repoId: string, enabled: boolean) {
     if (typeof enabled !== 'boolean') throw new BadRequestException('Invalid sync setting');
     await this.access.ownerTransaction(user, repoId, async (tx) => {
@@ -89,6 +113,7 @@ export class RepositoriesService {
       isConnected: connected.importCompleted,
       openIssuesCount,
       canManage: member.role === 'OWNER',
+      canDeleteIssues: member.role === 'OWNER' || member.canDeleteIssues,
     };
   }
   async listAssignees(user: User, repoId: string) {
@@ -220,7 +245,7 @@ export class RepositoriesService {
         );
       await tx.repositoryMember.updateMany({
         where: { repositoryId: repoId, role: 'OWNER' },
-        data: { role: 'MEMBER' },
+        data: { role: 'MEMBER', canDeleteIssues: false },
       });
       await tx.repositoryMember.update({ where: { id: target.id }, data: { role: 'OWNER' } });
       await tx.repository.update({

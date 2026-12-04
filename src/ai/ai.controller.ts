@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import { DuplicateSettingsDto } from './dto/duplicate-settings.dto.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
 import type { User } from '../generated/prisma/client.js';
@@ -10,6 +20,13 @@ import { WeeklySummaryService } from './weekly-summary.service.js';
 @Controller(['projects/:repoId/ai', 'repositories/:repoId/ai'])
 @UseGuards(JwtAuthGuard)
 export class AiController {
+  @Patch('duplicate-detection') setDuplicateDetection(
+    @CurrentUser() user: User,
+    @Param('repoId', ParseUUIDPipe) repoId: string,
+    @Body() dto: DuplicateSettingsDto,
+  ) {
+    return this.duplicates.setEnabled(user, repoId, dto.enabled);
+  }
   constructor(
     private readonly weeklySummary: WeeklySummaryService,
     private readonly duplicates: DuplicateService,

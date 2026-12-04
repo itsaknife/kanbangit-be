@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AccessService } from '../access/access.service.js';
 import type { Env } from '../config/env.js';
@@ -6,12 +6,15 @@ import type { User } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { DuplicateCheckDto } from './dto/duplicate-check.dto.js';
 import { buildIssueText, EmbeddingService, toVectorLiteral } from './embedding.service.js';
+import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 import { GeminiService } from './gemini.service.js';
 
 const CANDIDATE_LIMIT = 3;
 const BODY_PREVIEW_LENGTH = 800;
 
 export interface DuplicateCheckResult {
+  skipped?: boolean;
+  reason?: 'DISABLED';
   isDuplicate: boolean;
   candidates: Array<{
     issueId: string;
@@ -69,10 +72,29 @@ export class DuplicateService {
     private readonly embeddings: EmbeddingService,
     private readonly gemini: GeminiService,
     private readonly config: ConfigService<Env, true>,
+    private readonly realtime: RealtimeGateway,
   ) {}
+
+  async setEnabled(user: User, repoId: string, enabled: boolean) {
+    if (typeof enabled !== 'boolean') throw new BadRequestException('Invalid AI setting');
+    await this.access.ownerTransaction(user, repoId, async (tx) => {
+      await tx.repository.update({
+        where: { id: repoId },
+        data: { aiDuplicateDetectionEnabled: enabled },
+      });
+    });
+    if (enabled) this.embeddings.queueRepo(repoId, true);
+    this.realtime.emitCollaborationChanged(repoId);
+    return { aiDuplicateDetectionEnabled: enabled };
+  }
+
+  private disabled(): DuplicateCheckResult {
+    return { isDuplicate: false, candidates: [], skipped: true, reason: 'DISABLED' };
+  }
 
   async check(user: User, repoId: string, dto: DuplicateCheckDto): Promise<DuplicateCheckResult> {
     const { connected } = await this.access.requireMember(user, repoId);
+    if (connected.aiDuplicateDetectionEnabled === false) return this.disabled();
     this.gemini.assertProjectAllowed(connected);
 
     // Bước 1: tìm ứng viên bằng vector
@@ -90,6 +112,11 @@ export class DuplicateService {
       (row) => Number.isFinite(Number(row.similarity)) && Number(row.similarity) >= minSimilarity,
     );
     if (candidates.length === 0) return { isDuplicate: false, candidates: [] };
+    const project = await this.prisma.repository.findUnique({
+      where: { id: repoId },
+      select: { aiDuplicateDetectionEnabled: true },
+    });
+    if (!project || !project.aiDuplicateDetectionEnabled) return this.disabled();
 
     // Bước 2: LLM đọc nội dung chữ và kết luận
     const result = await this.gemini.generateJson<unknown>(
@@ -97,6 +124,11 @@ export class DuplicateService {
       this.buildPrompt(dto, candidates),
       RESPONSE_SCHEMA,
     );
+    const current = await this.prisma.repository.findUnique({
+      where: { id: repoId },
+      select: { aiDuplicateDetectionEnabled: true },
+    });
+    if (!current || !current.aiDuplicateDetectionEnabled) return this.disabled();
 
     // Temporary ordinal references keep local issues without GitHub numbers distinguishable.
     const byNumber = new Map(candidates.map((candidate, index) => [index + 1, candidate]));

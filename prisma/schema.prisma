@@ -65,6 +65,7 @@ model AuthIdentity {
  @@index([email])
 }
 model Repository {
+  aiDuplicateDetectionEnabled Boolean @default(true)
   githubSyncEnabled Boolean @default(true)
   displayName String?
  providerType ProjectProvider @default(GITHUB)

@@ -1,4 +1,5 @@
-import { ApiError, GoogleGenAI } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
+import { geminiErrorDiagnostic, geminiErrorLog } from './gemini-error.js';
 import {
   HttpException,
   HttpStatus,
@@ -40,9 +41,10 @@ export class GeminiService {
   }
 
   async generateText(systemInstruction: string, prompt: string): Promise<string> {
-    const response = await this.call(() =>
+    const model = this.config.get('GEMINI_MODEL', { infer: true });
+    const response = await this.call('text', model, () =>
       this.ai().models.generateContent({
-        model: this.config.get('GEMINI_MODEL', { infer: true }),
+        model,
         contents: prompt,
         config: { systemInstruction, temperature: 0.3 },
       }),
@@ -54,9 +56,10 @@ export class GeminiService {
 
   /** Yêu cầu LLM trả về JSON đúng theo `schema` (JSON Schema). */
   async generateJson<T>(systemInstruction: string, prompt: string, schema: object): Promise<T> {
-    const response = await this.call(() =>
+    const model = this.config.get('GEMINI_MODEL', { infer: true });
+    const response = await this.call('json', model, () =>
       this.ai().models.generateContent({
-        model: this.config.get('GEMINI_MODEL', { infer: true }),
+        model,
         contents: prompt,
         config: {
           systemInstruction,
@@ -84,7 +87,7 @@ export class GeminiService {
         ? texts
         : texts.map((text) => `task: search result | query: ${text}`);
 
-    const response = await this.call(() =>
+    const response = await this.call('embedding', model, () =>
       this.ai().models.embedContent({
         model,
         contents,
@@ -107,18 +110,22 @@ export class GeminiService {
   }
 
   /** Đổi lỗi của Gemini thành lỗi HTTP dễ hiểu (đặc biệt là hết lượt gọi của gói miễn phí). */
-  private async call<T>(action: () => Promise<T>): Promise<T> {
+  private async call<T>(
+    operation: 'text' | 'json' | 'embedding',
+    model: string,
+    action: () => Promise<T>,
+  ): Promise<T> {
     try {
       return await action();
     } catch (error) {
       if (error instanceof HttpException) throw error;
-      if (error instanceof ApiError && error.status === 429) {
+      this.logger.error(geminiErrorLog(error, operation, model));
+      if (geminiErrorDiagnostic(error).reason === 'QUOTA_EXCEEDED') {
         throw new HttpException(
           'Đã hết lượt gọi AI miễn phí tạm thời, hãy thử lại sau ít phút',
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      this.logger.error('Gọi Gemini thất bại');
       throw new ServiceUnavailableException('Dịch vụ AI tạm thời không phản hồi');
     }
   }

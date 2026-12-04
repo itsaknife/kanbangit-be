@@ -52,7 +52,10 @@ function duplicateFixture() {
     similarity: 0.9,
   };
   const access = { requireMember: vi.fn(async () => ({ connected: publicProject })) };
-  const prisma = { $queryRaw: vi.fn(async () => [candidate]) };
+  const prisma = {
+    $queryRaw: vi.fn(async () => [candidate]),
+    repository: { findUnique: vi.fn(async () => ({ aiDuplicateDetectionEnabled: true })) },
+  };
   const embeddings = { embedQuery: vi.fn(async () => vector()) };
   const gemini = {
     assertProjectAllowed: vi.fn(),
@@ -66,6 +69,7 @@ function duplicateFixture() {
     embeddings as never,
     gemini as never,
     new ConfigService({ DUPLICATE_MIN_SIMILARITY: 0.6 }) as never,
+    { emitCollaborationChanged: vi.fn() } as never,
   );
   return { service, access, prisma, embeddings, gemini, candidate };
 }
@@ -198,7 +202,9 @@ function summaryFixture() {
     },
   ];
   const access = {
-    requireConnectedOwner: vi.fn(async () => ({ connected: { providerType: 'KANBANGIT' } })),
+    requireConnectedOwner: vi.fn(async () => ({
+      connected: { providerType: 'KANBANGIT', aiDuplicateDetectionEnabled: false },
+    })),
   };
   const prisma = {
     issue: { findMany: vi.fn(async () => data) },
@@ -331,7 +337,9 @@ describe('M8 Owner progress summary', () => {
   it('does not persist after the Owner loses permission while AI is running', async () => {
     const f = summaryFixture();
     f.access.requireConnectedOwner
-      .mockResolvedValueOnce({ connected: { providerType: 'KANBANGIT' } })
+      .mockResolvedValueOnce({
+        connected: { providerType: 'KANBANGIT', aiDuplicateDetectionEnabled: false },
+      })
       .mockRejectedValueOnce(new ForbiddenException());
     await expect(f.service.generate({} as User, 'project', '2026-11-23')).rejects.toThrow();
     expect(f.prisma.weeklySummary.create).not.toHaveBeenCalled();

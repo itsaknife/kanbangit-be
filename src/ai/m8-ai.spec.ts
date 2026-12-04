@@ -337,7 +337,9 @@ describe('M8 Owner progress summary', () => {
   it('does not persist after the Owner loses permission while AI is running', async () => {
     const f = summaryFixture();
     f.access.requireConnectedOwner
-      .mockResolvedValueOnce({ connected: { providerType: 'KANBANGIT' } })
+      .mockResolvedValueOnce({
+        connected: { providerType: 'KANBANGIT', aiDuplicateDetectionEnabled: false },
+      })
       .mockRejectedValueOnce(new ForbiddenException());
     await expect(f.service.generate({} as User, 'project', '2026-11-23')).rejects.toThrow();
     expect(f.prisma.weeklySummary.create).not.toHaveBeenCalled();

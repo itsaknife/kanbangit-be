@@ -151,6 +151,7 @@ export class RepositoriesService {
       githubId: connected.githubId?.toString() ?? null,
       providerType: connected.providerType,
       githubSyncEnabled: connected.githubSyncEnabled,
+      aiDuplicateDetectionEnabled: connected.aiDuplicateDetectionEnabled,
       name: connected.name,
       displayName: connected.displayName ?? connected.fullName,
       owner: connected.owner,

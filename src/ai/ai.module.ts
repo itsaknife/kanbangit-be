@@ -6,9 +6,10 @@ import { DuplicateService } from './duplicate.service.js';
 import { EmbeddingService } from './embedding.service.js';
 import { GeminiService } from './gemini.service.js';
 import { WeeklySummaryService } from './weekly-summary.service.js';
+import { RealtimeModule } from '../realtime/realtime.module.js';
 
 @Module({
-  imports: [AuthModule, AccessModule],
+  imports: [AuthModule, AccessModule, RealtimeModule],
   controllers: [AiController],
   providers: [GeminiService, EmbeddingService, DuplicateService, WeeklySummaryService],
   exports: [EmbeddingService],

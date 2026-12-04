@@ -52,7 +52,10 @@ function duplicateFixture() {
     similarity: 0.9,
   };
   const access = { requireMember: vi.fn(async () => ({ connected: publicProject })) };
-  const prisma = { $queryRaw: vi.fn(async () => [candidate]) };
+  const prisma = {
+    $queryRaw: vi.fn(async () => [candidate]),
+    repository: { findUnique: vi.fn(async () => ({ aiDuplicateDetectionEnabled: true })) },
+  };
   const embeddings = { embedQuery: vi.fn(async () => vector()) };
   const gemini = {
     assertProjectAllowed: vi.fn(),
@@ -66,6 +69,7 @@ function duplicateFixture() {
     embeddings as never,
     gemini as never,
     new ConfigService({ DUPLICATE_MIN_SIMILARITY: 0.6 }) as never,
+    { emitCollaborationChanged: vi.fn() } as never,
   );
   return { service, access, prisma, embeddings, gemini, candidate };
 }
@@ -198,7 +202,9 @@ function summaryFixture() {
     },
   ];
   const access = {
-    requireConnectedOwner: vi.fn(async () => ({ connected: { providerType: 'KANBANGIT' } })),
+    requireConnectedOwner: vi.fn(async () => ({
+      connected: { providerType: 'KANBANGIT', aiDuplicateDetectionEnabled: false },
+    })),
   };
   const prisma = {
     issue: { findMany: vi.fn(async () => data) },

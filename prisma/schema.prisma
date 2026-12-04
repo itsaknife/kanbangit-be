@@ -149,6 +149,7 @@ model RepositoryMember {
   userId           String?
   user             User? @relation(fields: [userId], references: [id], onDelete: SetNull)
   role             RepositoryRole @default(MEMBER)
+  canDeleteIssues  Boolean @default(false)
   isActive         Boolean @default(true)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt

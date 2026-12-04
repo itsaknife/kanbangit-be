@@ -121,7 +121,13 @@ export class ProjectMembersService {
         avatarUrl: target.avatarUrl,
         role: 'MEMBER',
       },
-      update: { isActive: true, role: 'MEMBER', login: target.login, avatarUrl: target.avatarUrl },
+      update: {
+        isActive: true,
+        role: 'MEMBER',
+        canDeleteIssues: false,
+        login: target.login,
+        avatarUrl: target.avatarUrl,
+      },
     });
   }
 
@@ -158,7 +164,10 @@ export class ProjectMembersService {
         throw new ForbiddenException(
           'Owner phải chuyển quyền sở hữu trước khi bị gỡ hoặc rời Project',
         );
-      await tx.repositoryMember.update({ where: { id: member.id }, data: { isActive: false } });
+      await tx.repositoryMember.update({
+        where: { id: member.id },
+        data: { isActive: false, canDeleteIssues: false },
+      });
       return { id: member.id, isActive: false };
     });
     await this.realtime.refreshRepoAccess(projectId);

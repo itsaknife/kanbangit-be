@@ -1,15 +1,14 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
-import { AccessService } from '../access/access.service.js';
+import { CollaborationAccess } from '../collaboration/collaboration-access.service.js';
 import type { User } from '../generated/prisma/client.js';
-import type { GithubService } from '../github/github.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { RealtimeGateway } from '../realtime/realtime.gateway.js';
 import { IssueDeletionService } from './issue-deletion.service.js';
 
 function fixture() {
   const user = { id: 'owner' } as User;
-  const member = { userId: user.id, isActive: true, role: 'OWNER' };
+  const member = { userId: user.id, isActive: true, role: 'OWNER', canDeleteIssues: false };
   const issue = { id: 'issue', repoId: 'project', deletedAt: null as Date | null };
   let child: { id: string; repoId: string; parentId: string; deletedAt: Date | null } | null = null;
   const jobs = [{ issueId: issue.id, status: 'PENDING', nextRetryAt: new Date() }];
@@ -78,7 +77,7 @@ function fixture() {
     $queryRaw: vi.fn(async () => [{ id: 'project' }]),
   };
   const prisma = { ...tx, $transaction: vi.fn(async (fn: (db: typeof tx) => unknown) => fn(tx)) };
-  const access = new AccessService({} as GithubService, prisma as unknown as PrismaService);
+  const access = new CollaborationAccess(prisma as unknown as PrismaService);
   const realtime = { emitIssueDeleted: vi.fn() };
   const service = new IssueDeletionService(access, realtime as unknown as RealtimeGateway);
   return {
@@ -98,14 +97,34 @@ function fixture() {
 }
 
 describe('M7 issue deletion', () => {
-  it('requires an active KanbanGit Owner, regardless of GitHub permissions', async () => {
-    const f = fixture();
-    f.member.role = 'MEMBER';
-    await expect(f.service.remove(f.user, 'project', 'issue')).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
-    expect(f.tx.issue.update).not.toHaveBeenCalled();
-  });
+  it.each(['OWNER', 'MEMBER'])(
+    'allows active %s to delete any issue in the Project, regardless of authorship or GitHub permissions',
+    async (role) => {
+      const f = fixture();
+      f.member.role = role;
+      f.member.canDeleteIssues = role === 'MEMBER';
+      await expect(f.service.remove(f.user, 'project', 'issue')).resolves.toEqual({ id: 'issue' });
+      expect(f.tx.issue.update).toHaveBeenCalled();
+    },
+  );
+  it.each([false, true])(
+    'rejects a Member without a grant, including revocation under lock (%s)',
+    async (revokeUnderLock) => {
+      const f = fixture();
+      f.member.role = 'MEMBER';
+      f.member.canDeleteIssues = revokeUnderLock;
+      if (revokeUnderLock)
+        f.tx.$queryRaw.mockImplementationOnce(async () => {
+          f.member.canDeleteIssues = false;
+          return [{ id: 'project' }];
+        });
+      await expect(f.service.remove(f.user, 'project', 'issue')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(f.tx.issue.update).not.toHaveBeenCalled();
+      expect(f.tx.syncJob.updateMany).not.toHaveBeenCalled();
+    },
+  );
   it('rejects inactive and foreign memberships', async () => {
     for (const changes of [{ isActive: false }, { userId: 'someone-else' }]) {
       const f = fixture();
@@ -115,10 +134,12 @@ describe('M7 issue deletion', () => {
       );
     }
   });
-  it('rechecks ownership inside the repository lock', async () => {
+  it('rechecks active membership after acquiring the project lock', async () => {
     const f = fixture();
-    f.tx.repositoryMember.findUnique.mockResolvedValueOnce({ ...f.member });
-    f.member.role = 'MEMBER';
+    f.tx.$queryRaw.mockImplementationOnce(async () => {
+      f.member.isActive = false;
+      return [{ id: 'project' }];
+    });
     await expect(f.service.remove(f.user, 'project', 'issue')).rejects.toBeInstanceOf(
       ForbiddenException,
     );

@@ -1,19 +1,25 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { AccessService } from '../access/access.service.js';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { CollaborationAccess } from '../collaboration/collaboration-access.service.js';
 import type { User } from '../generated/prisma/client.js';
 import { RealtimeGateway } from '../realtime/realtime.gateway.js';
 
 @Injectable()
 export class IssueDeletionService {
   constructor(
-    private readonly access: AccessService,
+    private readonly access: CollaborationAccess,
     private readonly realtime: RealtimeGateway,
   ) {}
 
   async remove(user: User, repoId: string, id: string): Promise<{ id: string }> {
-    await this.access.requireConnectedOwner(user, repoId);
-    const changed = await this.access.ownerTransaction(user, repoId, async (tx) => {
-      // ownerTransaction takes the same repository lock as hierarchy edits and sync.
+    const changed = await this.access.transaction(user, repoId, async (tx, member) => {
+      if (member.role !== 'OWNER' && !member.canDeleteIssues)
+        throw new ForbiddenException('Owner chưa cấp quyền xóa Issue cho bạn trong Project này');
+      // Recheck active membership under the same project lock as hierarchy edits and sync.
       const issue = await tx.issue.findFirst({ where: { id, repoId } });
       if (!issue) throw new NotFoundException('Không tìm thấy Issue trong Project');
       if (issue.deletedAt) return false;

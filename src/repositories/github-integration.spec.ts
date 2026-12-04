@@ -146,16 +146,18 @@ describe('M1 GitHub Integration', () => {
         repositoryId: '10000000-0000-4000-8000-000000000100',
         githubUserId: { notIn: [1n, 2n] },
       },
-      data: { isActive: false },
+      data: { isActive: false, canDeleteIssues: false },
     });
   });
 
   it('links an existing User by GitHub identity rather than username', async () => {
     const f = fixture();
-    f.tx.authIdentity.findUnique.mockResolvedValue({ userId: '10000000-0000-4000-8000-000000000001' });
+    f.tx.authIdentity.findUnique.mockResolvedValue({
+      userId: '10000000-0000-4000-8000-000000000001',
+    });
     await f.members.sync(user, repo);
     expect(f.tx.authIdentity.findUnique).toHaveBeenCalledWith({
-      where: { provider_providerUserId:{provider:'GITHUB',providerUserId:'2'} },
+      where: { provider_providerUserId: { provider: 'GITHUB', providerUserId: '2' } },
       select: { userId: true },
     });
     expect(f.tx.repositoryMember.upsert.mock.calls[0]?.[0]).toMatchObject({

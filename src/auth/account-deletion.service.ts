@@ -107,7 +107,7 @@ export class AccountDeletionService {
                 );
               await tx.repositoryMember.updateMany({
                 where: { repositoryId: project.id, role: 'OWNER' },
-                data: { role: 'MEMBER' },
+                data: { role: 'MEMBER', canDeleteIssues: false },
               });
               await tx.repositoryMember.update({
                 where: { id: successor.id },
@@ -152,6 +152,7 @@ export class AccountDeletionService {
             data: {
               userId: null,
               isActive: false,
+              canDeleteIssues: false,
               role: 'MEMBER',
               login: 'Deleted user',
               avatarUrl: null,

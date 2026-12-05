@@ -59,7 +59,11 @@ describe('durable attachment root', () => {
       ),
       canManage: vi.fn(() => true),
     } as unknown as CollaborationAccess;
-    const config = new ConfigService({ ATTACHMENT_STORAGE_PATH: root, NODE_ENV: 'production' });
+    const config = new ConfigService({
+      ATTACHMENT_STORAGE_DRIVER: 'local',
+      ATTACHMENT_STORAGE_PATH: root,
+      NODE_ENV: 'production',
+    });
     const first = new CommentsService(access, config);
     const user = { id: 'user' } as User;
     const buffer = Buffer.from('persistent contents');

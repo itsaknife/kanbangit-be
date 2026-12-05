@@ -86,6 +86,12 @@ be recalled by a subsequent preference/status/member change or issue deletion.
 
 ## Attachment deployment
 
+**Superseded for Render Free by M8 (05/12/2026):** use the private Supabase
+Storage driver described in [deployment guide](supabase-attachment-storage.md).
+The persistent-volume instructions below now apply only to an explicitly selected
+`ATTACHMENT_STORAGE_DRIVER=local`. Production defaults to Supabase and requires its
+backend credentials. Avatar storage is separate from this Attachment change.
+
 Set ATTACHMENT_STORAGE_PATH to an **absolute path on a persistent mounted volume**,
 for example `/var/lib/kanbangit/attachments` (Linux) or
 `D:\KanbanGitData\attachments` (Windows). Production startup rejects missing or
@@ -104,7 +110,7 @@ then restart all instances with the new path. Do not delete the old copy before
 verifying authenticated downloads. Back up this volume alongside database metadata
 and restore the pair together. A process crash between file write and DB commit
 can leave an orphan; inspect unreferenced UUID files before operational cleanup.
-Issue soft deletion retains attachments and history. Object storage is not used.
+Issue soft deletion retains attachments and history. The local driver uses no object storage.
 
 ## Verification
 

@@ -54,4 +54,5 @@ generated
 # M7 transport setup and API documentation.
 !/docs/m7/GMAIL-SETUP.md
 !/docs/m7-notifications-storage.md
+!/docs/supabase-attachment-storage.md
 !/src/project-members/README.md

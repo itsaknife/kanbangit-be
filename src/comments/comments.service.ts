@@ -6,13 +6,12 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import type { Prisma, RepositoryMember, User } from '../generated/prisma/client.js';
 import { CollaborationAccess } from '../collaboration/collaboration-access.service.js';
 import { mentionUserIds, validateAttachment, type UploadFile } from './comment.rules.js';
 import { enqueueNotification } from '../notifications/notification.delivery.js';
-import { attachmentStorageFile, attachmentStorageRoot } from './attachment-storage.js';
+import { createAttachmentStore, type AttachmentObjectStore } from './attachment-object-store.js';
 
 const authorSelect = {
   id: true,
@@ -33,15 +32,12 @@ const include = {
 };
 @Injectable()
 export class CommentsService {
-  private readonly storageRoot: string;
+  private readonly storage: AttachmentObjectStore;
   constructor(
     private readonly access: CollaborationAccess,
     @Optional() config?: ConfigService,
   ) {
-    this.storageRoot = attachmentStorageRoot(
-      config?.get<string>('ATTACHMENT_STORAGE_PATH') ?? process.env.ATTACHMENT_STORAGE_PATH,
-      config?.get<string>('NODE_ENV') ?? process.env.NODE_ENV,
-    );
+    this.storage = createAttachmentStore(config);
   }
   list(user: User, repoId: string, issueId: string) {
     return this.access.transaction(user, repoId, async (tx, viewer) => {
@@ -173,20 +169,19 @@ export class CommentsService {
   async upload(user: User, repoId: string, commentId: string, file?: UploadFile) {
     const metadata = validateAttachment(file);
     const storageKey = randomUUID();
+    let stored = false;
     try {
       return await this.access.transaction(user, repoId, async (tx, viewer) => {
         await this.editable(tx, viewer, repoId, commentId);
-        await mkdir(this.storageRoot, { recursive: true });
-        await writeFile(attachmentStorageFile(this.storageRoot, storageKey), file!.buffer, {
-          flag: 'wx',
-        });
+        await this.storage.put(storageKey, file!.buffer, metadata.mimeType);
+        stored = true;
         return tx.attachment.create({
           data: { commentId, ...metadata, storageKey },
           select: attachmentSelect,
         });
       });
     } catch (error) {
-      await this.removeStored(storageKey);
+      if (stored) await this.removeStored(storageKey);
       throw error;
     }
   }
@@ -209,22 +204,14 @@ export class CommentsService {
         where: { id, comment: { issue: { repoId, deletedAt: null } } },
       });
       if (!row) throw new NotFoundException('Không tìm thấy tệp');
-      try {
-        return {
-          ...row,
-          buffer: await readFile(attachmentStorageFile(this.storageRoot, row.storageKey)),
-        };
-      } catch {
-        throw new NotFoundException('Tệp không còn trong bộ lưu trữ');
-      }
+      return { ...row, buffer: await this.storage.get(row.storageKey) };
     });
   }
   private async removeStored(key: string) {
     try {
-      await unlink(attachmentStorageFile(this.storageRoot, key));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        console.warn('Không thể dọn tệp đính kèm đã bỏ tham chiếu');
+      await this.storage.remove(key);
+    } catch {
+      console.warn('Không thể dọn tệp đính kèm đã bỏ tham chiếu');
     }
   }
 }

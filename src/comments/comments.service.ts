@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
@@ -38,6 +39,7 @@ export class CommentsService {
     @Optional() config?: ConfigService,
   ) {
     this.storage = createAttachmentStore(config);
+    new Logger(CommentsService.name).log(`Attachment storage driver=${this.storage.driver}`);
   }
   list(user: User, repoId: string, issueId: string) {
     return this.access.transaction(user, repoId, async (tx, viewer) => {

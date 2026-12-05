@@ -20,7 +20,7 @@ if (!process.env.DATABASE_URL)
 const source = resolve(values.source);
 const client = new Client({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
+  ssl: process.env.DATABASE_SSL !== 'false' ? { rejectUnauthorized: false } : false,
   connectionTimeoutMillis: 10000,
   statement_timeout: 15000,
 });

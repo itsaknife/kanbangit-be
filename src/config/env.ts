@@ -18,6 +18,10 @@ export interface Env {
   GMAIL_REFRESH_TOKEN?: string;
   GMAIL_SENDER_EMAIL?: string;
   ATTACHMENT_STORAGE_PATH?: string;
+  ATTACHMENT_STORAGE_DRIVER?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_ATTACHMENT_BUCKET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID: string;
@@ -85,6 +89,10 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     GMAIL_REFRESH_TOKEN: optional(raw, 'GMAIL_REFRESH_TOKEN', '') || undefined,
     GMAIL_SENDER_EMAIL: optional(raw, 'GMAIL_SENDER_EMAIL', '') || undefined,
     ATTACHMENT_STORAGE_PATH: optional(raw, 'ATTACHMENT_STORAGE_PATH', '') || undefined,
+    ATTACHMENT_STORAGE_DRIVER: optional(raw, 'ATTACHMENT_STORAGE_DRIVER', '') || undefined,
+    SUPABASE_URL: optional(raw, 'SUPABASE_URL', '') || undefined,
+    SUPABASE_SERVICE_ROLE_KEY: optional(raw, 'SUPABASE_SERVICE_ROLE_KEY', '') || undefined,
+    SUPABASE_ATTACHMENT_BUCKET: optional(raw, 'SUPABASE_ATTACHMENT_BUCKET', 'attachments'),
     GOOGLE_CLIENT_ID: optional(raw, 'GOOGLE_CLIENT_ID', '') || undefined,
     GOOGLE_CLIENT_SECRET: optional(raw, 'GOOGLE_CLIENT_SECRET', '') || undefined,
     GITHUB_CLIENT_ID: required(raw, 'GITHUB_CLIENT_ID'),

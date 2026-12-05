@@ -12,6 +12,20 @@ const valid = {
 };
 
 describe('validateEnv', () => {
+  it('keeps and trims attachment storage variables from .env', () => {
+    const env = validateEnv({
+      ...valid,
+      ATTACHMENT_STORAGE_DRIVER: ' supabase ',
+      SUPABASE_URL: ' https://example.supabase.co ',
+      SUPABASE_SERVICE_ROLE_KEY: ' test-secret ',
+      SUPABASE_ATTACHMENT_BUCKET: ' private-files ',
+    });
+    expect(env.ATTACHMENT_STORAGE_DRIVER).toBe('supabase');
+    expect(env.SUPABASE_URL).toBe('https://example.supabase.co');
+    expect(env.SUPABASE_SERVICE_ROLE_KEY).toBe('test-secret');
+    expect(env.SUPABASE_ATTACHMENT_BUCKET).toBe('private-files');
+    expect(validateEnv(valid).SUPABASE_ATTACHMENT_BUCKET).toBe('attachments');
+  });
   it('keeps system Gmail credentials separate from Google login and trims environment values', () => {
     const env = validateEnv({
       ...valid,

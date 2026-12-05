@@ -34,6 +34,15 @@ request to eight seconds. Startup validates configuration locally; bucket/key
 validity is checked on use. No automatic fallback to local disk in Supabase mode.
 Missing objects return 404; provider/network/configuration failures return 503.
 
+After updating `.env`, restart the local backend and check its startup log:
+`Attachment storage driver=supabase`. Deploy the updated backend on Render too.
+The Nest environment validator must retain all four storage settings; this was
+fixed on 05/12/2026 after a regression test reproduced `.env`-only settings being
+dropped and local silently selecting filesystem. A previous file copied manually
+does not prove that the running process uses the new driver. Test a fresh upload
+after restart, confirm the object exists in the bucket, then download it from
+production. Files previously stored on local disk still need the copy procedure.
+
 ## Copy old attachments (optional when no old files remain)
 
 This is a **file copy**, not a schema migration. Run it from a machine with the

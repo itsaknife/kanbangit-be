@@ -4,12 +4,14 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { attachmentStorageFile, attachmentStorageRoot } from './attachment-storage.js';
 
 export interface AttachmentObjectStore {
+  readonly driver: 'local' | 'supabase';
   put(key: string, bytes: Buffer, mimeType: string): Promise<void>;
   get(key: string): Promise<Buffer>;
   remove(key: string): Promise<void>;
 }
 
 export class LocalAttachmentStore implements AttachmentObjectStore {
+  readonly driver = 'local';
   constructor(private readonly root: string) {}
   async put(key: string, bytes: Buffer) {
     const path = attachmentStorageFile(this.root, key);
@@ -37,6 +39,7 @@ export class LocalAttachmentStore implements AttachmentObjectStore {
 // REST keeps the existing backend API and KanbanGit JWT authorization intact.
 // The privileged key never reaches the browser or any public object URL.
 export class SupabaseAttachmentStore implements AttachmentObjectStore {
+  readonly driver = 'supabase';
   private readonly baseUrl: string;
   private readonly bucket: string;
   private readonly secret: string;

@@ -32,6 +32,7 @@ const user: User = {
   updatedAt: new Date(),
 };
 const issue: Issue = {
+  priority: 'normal',
   id: issueId,
   legacyId: null,
   githubId: null,
@@ -123,6 +124,30 @@ describe('M7 issue Team assignment', () => {
       nextSequence: 2,
     });
     db.repository.findUniqueOrThrow.mockResolvedValue({ providerType: 'KANBANGIT' });
+  });
+
+  it('creates Normal by default and preserves an explicitly chosen priority', async () => {
+    await service.create(user, projectId, { title: 'Task', trackerId });
+    expect(db.issue.create.mock.calls[0][0].data.priority).toBe('normal');
+    await service.create(user, projectId, { title: 'Task', trackerId, priority: 'immediate' });
+    expect(db.issue.create.mock.calls[1][0].data.priority).toBe('immediate');
+  });
+
+  it('lets active Members edit priority without enqueueing a GitHub-compatible change', async () => {
+    await service.update(user, projectId, issueId, { priority: 'urgent' });
+    expect(db.issue.update.mock.calls[0][0].data.priority).toBe('urgent');
+    expect(db.issue.update.mock.calls[0][0].data.syncStatus).toBeUndefined();
+    expect(db.syncJob.create).not.toHaveBeenCalled();
+    expect(db.issueStatusHistory.create).not.toHaveBeenCalled();
+    expect(toIssueDto({ ...issue, priority: 'urgent' }).priority).toBe('urgent');
+  });
+
+  it('does not allow a revoked membership to change priority', async () => {
+    db.repositoryMember.findUnique.mockResolvedValue({ userId: user.id, isActive: false });
+    await expect(service.update(user, projectId, issueId, { priority: 'high' })).rejects.toThrow(
+      'Membership',
+    );
+    expect(db.issue.update).not.toHaveBeenCalled();
   });
 
   it('validates nullable Team UUIDs in both create and update and preserves them through whitelisting', async () => {

@@ -224,6 +224,14 @@ enum SyncStatus {
 }
 
 /// Issue do KanbanGit quản lý. GitHub identifiers nullable cho tới khi sync tạo issue thành công.
+enum IssuePriority {
+  low
+  normal
+  high
+  urgent
+  immediate
+}
+
 model Issue {
   id           String      @id @default(uuid())
   legacyId     Int?        @unique
@@ -235,6 +243,7 @@ model Issue {
   trackerId    String
   tracker      Tracker @relation(fields: [trackerId, repoId], references: [id, repositoryId], onDelete: Restrict)
   title        String
+  priority     IssuePriority @default(normal)
   body         String?
   state        IssueState
   status       IssueStatus
@@ -283,6 +292,7 @@ model Issue {
   @@index([repoId, deletedAt])
   @@unique([githubId])
   @@index([repoId, status])
+  @@index([repoId, priority(sort: Desc), createdAt(sort: Desc), id])
   @@index([repoId, closedAt])
   @@index([repoId, dueDate])
   @@index([repoId, endDate])

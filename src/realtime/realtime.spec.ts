@@ -11,6 +11,7 @@ import { CorsIoAdapter } from './cors-io.adapter.js';
 import { RealtimeGateway } from './realtime.gateway.js';
 
 const issue: IssueDto = {
+  priority: 'normal',
   teamId: null,
   id: 'issue-uuid',
   trackerId: 'tracker-uuid',

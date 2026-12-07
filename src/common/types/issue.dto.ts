@@ -1,4 +1,4 @@
-import type { IssueStatus } from '../../generated/prisma/client.js';
+import type { IssueStatus, IssuePriority } from '../../generated/prisma/client.js';
 
 export interface IssueDto {
   id: string;
@@ -9,6 +9,7 @@ export interface IssueDto {
   body: string | null;
   state: 'open' | 'closed';
   status: IssueStatus;
+  priority: IssuePriority;
   labels: Array<{ name: string; color: string }>;
   assignees: Array<{ login: string; avatarUrl: string }>;
   assigneeId: string | null;

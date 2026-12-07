@@ -55,6 +55,7 @@ export class IssuesService {
       repoId,
       deletedAt: null,
       ...(query.status && { status: query.status }),
+      ...(query.priority && { priority: query.priority }),
       ...(query.trackerId && { trackerId: query.trackerId }),
       ...(query.assigneeId && { assigneeId: query.assigneeId }),
       ...(query.teamId && { teamId: query.teamId }),
@@ -71,7 +72,12 @@ export class IssuesService {
         ],
       }),
     };
-    const orderBy = { [query.sortBy ?? 'createdAt']: query.sortOrder ?? 'desc' };
+    const sortBy = query.sortBy ?? 'priority';
+    const orderBy: Prisma.IssueOrderByWithRelationInput[] = [
+      { [sortBy]: query.sortOrder ?? 'desc' },
+      ...(sortBy !== 'createdAt' ? [{ createdAt: 'desc' as const }] : []),
+      { id: 'asc' },
+    ];
     const graph = await this.prisma.issue.findMany({
       where: { repoId, deletedAt: null },
       select: { id: true, parentId: true, estimateMinutes: true },
@@ -158,6 +164,7 @@ export class IssuesService {
           repoId,
           ...(await allocateIssueCode(tx, repoId, dto.trackerId)),
           title,
+          priority: dto.priority ?? 'normal',
           body: dto.body ?? null,
           status,
           state: githubStateForStatus(status),
@@ -255,6 +262,7 @@ export class IssuesService {
             labels: dto.labels.map((name) => ({ name, color: 'ededed' })),
           }),
           ...(dto.trackerId && { trackerId: dto.trackerId }),
+          ...(dto.priority !== undefined && { priority: dto.priority }),
           ...(dto.parentId !== undefined && { parentId: dto.parentId }),
           ...(dto.teamId !== undefined && { teamId: dto.teamId }),
           status,

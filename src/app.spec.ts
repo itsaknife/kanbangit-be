@@ -422,7 +422,7 @@ describe('ứng dụng', () => {
       });
       expect(prisma.issue.findMany).toHaveBeenLastCalledWith({
         where: { repoId, deletedAt: null },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
         skip: 0,
         take: 20,
       });

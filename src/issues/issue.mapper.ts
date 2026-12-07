@@ -104,6 +104,7 @@ export function toIssueDto(issue: Issue): IssueDto {
     body: issue.body,
     state: issue.state,
     status: issue.status,
+    priority: issue.priority ?? 'normal',
     labels: labelsOf(issue),
     assignees: assigneesOf(issue),
     author: issue.authorLogin

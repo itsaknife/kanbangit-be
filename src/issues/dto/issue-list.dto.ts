@@ -10,11 +10,12 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { IssueStatus } from '../../generated/prisma/client.js';
+import { IssueStatus, IssuePriority } from '../../generated/prisma/client.js';
 
 export class IssueListQuery {
   @IsOptional() @IsString() @MaxLength(200) search?: string;
   @IsOptional() @IsEnum(IssueStatus) status?: IssueStatus;
+  @IsOptional() @IsEnum(IssuePriority) priority?: IssuePriority;
   @IsOptional() @IsUUID() trackerId?: string;
   @IsOptional() @IsUUID() assigneeId?: string;
   @IsOptional() @IsUUID() teamId?: string;
@@ -23,7 +24,7 @@ export class IssueListQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) limit?: number;
   @IsOptional()
-  @IsIn(['createdAt', 'updatedAt', 'title', 'issueCode', 'endDate', 'status'])
+  @IsIn(['priority', 'createdAt', 'updatedAt', 'title', 'issueCode', 'endDate', 'status'])
   sortBy?: string;
   @IsOptional() @IsIn(['asc', 'desc']) sortOrder?: 'asc' | 'desc';
 }

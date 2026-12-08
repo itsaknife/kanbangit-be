@@ -1,12 +1,21 @@
 import { Module } from '@nestjs/common';
+
 import { AuthModule } from '../auth/auth.module.js';
+
 import { RealtimeModule } from '../realtime/realtime.module.js';
-import { CollaborationChangeInterceptor } from './collaboration-change.interceptor.js';
-import { CollaborationAccess } from './collaboration-access.service.js';
-import { WorklogsService } from '../worklogs/worklogs.service.js';
-import { WorklogsController } from '../worklogs/worklogs.controller.js';
-import { CommentsService } from '../comments/comments.service.js';
-import { CommentsController } from '../comments/comments.controller.js';
+
+import { CollaborationChangeInterceptor } from './interceptors/collaboration-change.interceptor.js';
+
+import { CollaborationAccess } from './services/collaboration-access.service.js';
+
+import { WorklogsService } from '../worklogs/services/worklogs.service.js';
+
+import { WorklogsController } from '../worklogs/controllers/worklogs.controller.js';
+
+import { CommentsService } from '../comments/services/comments.service.js';
+
+import { CommentsController } from '../comments/controllers/comments.controller.js';
+
 @Module({
   imports: [AuthModule, RealtimeModule],
   controllers: [WorklogsController, CommentsController],

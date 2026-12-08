@@ -1,11 +1,18 @@
 import { Logger, ValidationPipe } from '@nestjs/common';
+
 import { ConfigService } from '@nestjs/config';
+
 import { NestFactory } from '@nestjs/core';
+
 import type { NestExpressApplication } from '@nestjs/platform-express';
+
 import cookieParser from 'cookie-parser';
+
 import { AppModule } from './app.module.js';
-import type { Env } from './config/env.js';
-import { CorsIoAdapter } from './realtime/cors-io.adapter.js';
+
+import type { Env } from './config/types/env.types.js';
+
+import { CorsIoAdapter } from './realtime/adapters/cors-io.adapter.js';
 
 async function bootstrap() {
   // rawBody: giữ nguyên nội dung gốc của yêu cầu để kiểm tra chữ ký webhook của GitHub

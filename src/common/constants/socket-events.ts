@@ -7,5 +7,3 @@ export const SOCKET_EVENTS = {
   issueDeleted: 'issue:deleted',
   collaborationChanged: 'collaboration:changed',
 } as const;
-
-export const repoRoom = (repoId: string) => `repo:${repoId}`;

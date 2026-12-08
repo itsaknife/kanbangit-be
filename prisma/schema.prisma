@@ -28,6 +28,7 @@ model User {
   updatedAt   DateTime @updatedAt
 
   assistantConversations AssistantConversation[]
+  assistantHistoryPreferences AssistantHistoryPreference[]
   assistantActions AssistantAction[]
   identities AuthIdentity[]
   connectedRepositories Repository[]
@@ -87,6 +88,7 @@ model Repository {
   importCompleted Boolean @default(false)
 
   assistantConversations AssistantConversation[]
+  assistantHistoryPreferences AssistantHistoryPreference[]
   assistantActions AssistantAction[]
   issues          Issue[]
   weeklySummaries WeeklySummary[]
@@ -538,6 +540,16 @@ model AssistantAction {
  expiresAt DateTime
  createdAt DateTime @default(now())
  @@index([userId, projectId], map: "AssistantAction_scope_idx")
+}
+
+model AssistantHistoryPreference {
+ userId String
+ user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+ projectId String
+ project Repository @relation(fields:[projectId],references:[id],onDelete:Cascade)
+ retentionDays Int @default(30)
+ @@id([userId,projectId])
+ @@index([projectId])
 }
 
 model AssistantConversation {

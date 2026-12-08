@@ -6,9 +6,9 @@ import { isAbsolute, resolve } from 'node:path';
 import { Client } from 'pg';
 import { ConfigService } from '@nestjs/config';
 import { NotFoundException } from '@nestjs/common';
-import { SupabaseAttachmentStore } from '../dist/comments/attachment-object-store.js';
-import { attachmentStorageFile } from '../dist/comments/attachment-storage.js';
-import { validateAttachment } from '../dist/comments/comment.rules.js';
+import { SupabaseAttachmentStore } from '../dist/comments/adapters/attachment-object-store.js';
+import { attachmentStorageFile } from '../dist/comments/utils/attachment-storage.js';
+import { validateAttachment } from '../dist/comments/utils/comment.rules.js';
 
 const { values } = parseArgs({
   options: { source: { type: 'string' }, apply: { type: 'boolean', default: false } },

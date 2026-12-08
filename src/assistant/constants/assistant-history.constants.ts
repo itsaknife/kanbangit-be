@@ -1,0 +1,2 @@
+export const ASSISTANT_RETENTION_DAYS = [7, 14, 30] as const;
+export const DEFAULT_ASSISTANT_RETENTION_DAYS = 30;

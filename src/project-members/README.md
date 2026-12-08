@@ -90,9 +90,9 @@ There is no durable invitation email retry outbox in this scoped implementation.
 ## Tests
 
 ```powershell
-npx vitest run src/project-members/project-members.dto.spec.ts
+npx vitest run src/project-members/tests/project-members.dto.spec.ts
 $env:RUN_PROJECT_MEMBERS_DB_TESTS='1'
-npx vitest run src/project-members/project-members.integration.spec.ts
+npx vitest run src/project-members/tests/project-members.integration.spec.ts
 ```
 
 DB tests create and clean up a random `m7_members_test_*` schema and apply

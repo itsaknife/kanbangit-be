@@ -6,7 +6,7 @@ import {NestFactory} from '@nestjs/core';
 import {JwtService} from '@nestjs/jwt';
 import {ConfigService} from '@nestjs/config';
 import {AppModule} from '../dist/app.module.js';
-import {PrismaService} from '../dist/prisma/prisma.service.js';
+import {PrismaService} from '../dist/prisma/services/prisma.service.js';
 const app=await NestFactory.create(AppModule,{logger:false});
 try{
  const config=app.get(ConfigService);config.set('SYNC_WORKER_ENABLED',false);app.use(cookieParser());await app.listen(0,'127.0.0.1');

@@ -1,16 +1,6 @@
-const DAY_MS = 24 * 60 * 60 * 1000;
-const MINUTE_MS = 60 * 1000;
-
-export interface WeekRange {
-  /** Thứ Hai đầu tuần, yyyy-MM-dd (giờ địa phương). */
-  weekStart: string;
-  /** Chủ nhật cuối tuần, yyyy-MM-dd (giờ địa phương). */
-  weekEnd: string;
-  /** Thời điểm bắt đầu tuần (UTC). */
-  startUtc: Date;
-  /** Thời điểm bắt đầu tuần kế tiếp (UTC), không tính vào tuần này. */
-  endUtc: Date;
-}
+import { DAY_MS } from '../constants/week.constants.js';
+import { MINUTE_MS } from '../constants/week.constants.js';
+import type { WeekRange } from '../types/week.types.js';
 
 const pad = (value: number) => String(value).padStart(2, '0');
 

@@ -1,0 +1,6 @@
+CREATE TABLE "AssistantConversation"(id TEXT PRIMARY KEY,"userId" TEXT NOT NULL REFERENCES "User"(id) ON DELETE CASCADE,"projectId" TEXT NOT NULL REFERENCES "Repository"(id) ON DELETE CASCADE,title TEXT NOT NULL,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT NOW(),"updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT NOW(),"expiresAt" TIMESTAMPTZ(3) NOT NULL,"busyUntil" TIMESTAMPTZ(3),"activeRequestId" TEXT);
+CREATE INDEX "AssistantConversation_scope_idx" ON "AssistantConversation"("userId","projectId");
+CREATE INDEX "AssistantConversation_expiry_idx" ON "AssistantConversation"("expiresAt");
+CREATE TABLE "AssistantMessage"(id TEXT PRIMARY KEY,"conversationId" TEXT NOT NULL REFERENCES "AssistantConversation"(id) ON DELETE CASCADE,"requestId" TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('user','assistant','result')),text TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('PENDING','COMPLETE','FAILED')),sequence BIGSERIAL UNIQUE,"createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT NOW(),UNIQUE("conversationId","requestId",role));
+CREATE INDEX "AssistantMessage_history_idx" ON "AssistantMessage"("conversationId",sequence);
+ALTER TABLE "AssistantAction" ADD COLUMN "conversationId" TEXT REFERENCES "AssistantConversation"(id) ON DELETE SET NULL;

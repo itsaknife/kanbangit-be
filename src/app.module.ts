@@ -1,3 +1,4 @@
+import { AssistantModule } from './assistant/assistant.module.js';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
@@ -33,6 +34,7 @@ import { NotificationsModule } from './notifications/notifications.module.js';
     IssuesModule,
     DashboardModule,
     AiModule,
+    AssistantModule,
     RealtimeModule,
     WebhooksModule,
     HealthModule,

@@ -18,6 +18,7 @@ function fixture(owner = false) {
   const project = { id: 'p', displayName: 'Project', fullName: 'repo', connectedById: 'u' };
   const tx = {
     $queryRaw: vi.fn(async () => []),
+    $executeRaw: vi.fn(async (_query: TemplateStringsArray, ..._values: unknown[]) => 1),
     user: { findUniqueOrThrow: vi.fn(async () => user), update: vi.fn() },
     repository: {
       findMany: vi.fn(async () => (owner ? [project] : [])),
@@ -115,6 +116,12 @@ describe('Account deletion', () => {
     expect(f.tx.issue.deleteMany).not.toHaveBeenCalled();
     expect(f.tx.repository.delete).not.toHaveBeenCalled();
     expect(f.tx.authIdentity.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u' } });
+    expect(f.tx.$executeRaw.mock.calls.map((call) => String(call[0]))).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('AssistantConversation'),
+        expect.stringContaining('AssistantAction'),
+      ]),
+    );
     expect(f.tx.notificationReceipt.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u' } });
     expect(f.tx.repositoryMember.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ userId: null, isActive: false }) }),

@@ -12,6 +12,6 @@ import { RealtimeModule } from '../realtime/realtime.module.js';
   imports: [AuthModule, AccessModule, RealtimeModule],
   controllers: [AiController],
   providers: [GeminiService, EmbeddingService, DuplicateService, WeeklySummaryService],
-  exports: [EmbeddingService],
+  exports: [EmbeddingService, GeminiService],
 })
 export class AiModule {}

@@ -161,6 +161,8 @@ export class AccountDeletionService {
           await tx.notification.deleteMany({ where: { userId: user.id } });
           await tx.notificationReceipt.deleteMany({ where: { userId: user.id } });
           await tx.notificationPreference.deleteMany({ where: { userId: user.id } });
+          await tx.$executeRaw`DELETE FROM "AssistantConversation" WHERE "userId"=${user.id}`;
+          await tx.$executeRaw`DELETE FROM "AssistantAction" WHERE "userId"=${user.id}`;
           await tx.authIdentity.deleteMany({ where: { userId: user.id } });
           // Tombstone preserves restrictive author FKs without retaining authentication/profile data.
           await tx.user.update({

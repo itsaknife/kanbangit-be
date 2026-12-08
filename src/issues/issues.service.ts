@@ -1,10 +1,12 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
   ForbiddenException,
   Optional,
 } from '@nestjs/common';
+import { assistantActionContext } from '../common/assistant-action-context.js';
 import { randomUUID } from 'node:crypto';
 import { allocateIssueCode } from '../trackers/trackers.service.js';
 import { AccessService } from '../access/access.service.js';
@@ -133,7 +135,23 @@ export class IssuesService {
         });
         if (!member?.isActive || member.userId !== user.id)
           throw new ForbiddenException('Membership không còn hoạt động');
-        return fn(tx, member.id);
+        const action = assistantActionContext.getStore();
+        if (action && (action.userId !== user.id || action.projectId !== repoId))
+          throw new ForbiddenException();
+        if (action?.issueId) {
+          const current = await tx.issue.findFirst({
+            where: { id: action.issueId, repoId, deletedAt: null },
+            select: { updatedAt: true },
+          });
+          if (!current || current.updatedAt.toISOString() !== action.expectedUpdatedAt)
+            throw new ConflictException('Issue changed since preview; prepare a new action');
+        }
+        const result = await fn(tx, member.id);
+        if (action)
+          await tx.$executeRaw`UPDATE "AssistantAction" SET state='SUCCEEDED',result=${JSON.stringify(result, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))}::jsonb WHERE id=${action.id} AND state='RUNNING'`;
+        if (action)
+          await tx.$executeRaw`INSERT INTO "AssistantMessage"(id,"conversationId","requestId",role,text,state) SELECT ${randomUUID()},c.id,${action.id},'result',${String((result as { title?: string }).title ?? '')},'COMPLETE' FROM "AssistantAction" a JOIN "AssistantConversation" c ON c.id=a."conversationId" WHERE a.id=${action.id} ON CONFLICT DO NOTHING`;
+        return result;
       },
       { timeout: 30000 },
     );

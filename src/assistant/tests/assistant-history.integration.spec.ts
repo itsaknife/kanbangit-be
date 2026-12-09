@@ -20,6 +20,7 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
     let pool: Pool;
     let service: AssistantHistoryService;
     let created = false;
+    const oldOrphan = randomUUID();
     function adapter(client: Pool | PoolClient): unknown {
       const query = async (parts: TemplateStringsArray, ...values: unknown[]) => {
         const sql = parts.reduce((s, p, i) => s + (i ? '$' + i : '') + p, '');
@@ -83,6 +84,16 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
           'utf8',
         ),
       );
+      await setup.query(
+        `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,result,state,"expiresAt") VALUES($1,'a','p','create_issue','{"title":"legacy secret"}','{"title":"legacy result"}','SUCCEEDED',NOW()+interval '10 minutes')`,
+        [oldOrphan],
+      );
+      await setup.query(
+        readFileSync(
+          'prisma/migrations/202612090025_assistant_action_privacy/migration.sql',
+          'utf8',
+        ),
+      );
       pool = new Pool({ ...config, options: '-c search_path=' + schema, max: 4 });
       service = new AssistantHistoryService(
         adapter(pool) as never,
@@ -96,6 +107,179 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
           await setup.query('DROP SCHEMA "' + schema + '" CASCADE');
         await setup.end();
       }
+    });
+    it('migration sanitizes orphan receipts while preserving successful execution status', async () => {
+      const row = (
+        await setup.query(
+          'SELECT state,payload,result,"contentClearedAt" FROM "AssistantAction" WHERE id=$1',
+          [oldOrphan],
+        )
+      ).rows[0];
+      expect(row.state).toBe('SUCCEEDED');
+      expect(row.payload).toEqual({});
+      expect(row.result).toBeNull();
+      expect(row.contentClearedAt).toBeInstanceOf(Date);
+    });
+    it('serializes an in-flight mutation with conversation deletion and scrubs its committed result', async () => {
+      const req = randomUUID();
+      const u = { id: 'a' } as never;
+      const c = await service.begin(u, 'q', 'concurrent private', req);
+      await service.finish(u, 'q', c.id, req, 'reply');
+      const id = randomUUID();
+      await setup.query(
+        `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,state,"expiresAt","conversationId") VALUES($1,'a','q','create_issue','{"title":"secret"}','RUNNING',NOW()+interval '10 minutes',$2)`,
+        [id, c.id],
+      );
+      const writer = await pool.connect();
+      let deletion: Promise<unknown> | undefined;
+      try {
+        await writer.query('BEGIN');
+        await writer.query('SELECT id FROM "AssistantConversation" WHERE id=$1 FOR KEY SHARE', [
+          c.id,
+        ]);
+        await writer.query(
+          `UPDATE "AssistantAction" SET state='SUCCEEDED',result='{"title":"secret result"}' WHERE id=$1`,
+          [id],
+        );
+        deletion = service.remove(u, 'q', c.id);
+        await writer.query('COMMIT');
+        await deletion;
+      } finally {
+        await writer.query('ROLLBACK');
+        writer.release();
+        await deletion?.catch(() => undefined);
+      }
+      const row = (
+        await setup.query(
+          'SELECT state,payload,result,"contentClearedAt" FROM "AssistantAction" WHERE id=$1',
+          [id],
+        )
+      ).rows[0];
+      expect(row.state).toBe('SUCCEEDED');
+      expect(row.payload).toEqual({});
+      expect(row.result).toBeNull();
+      expect(row.contentClearedAt).toBeInstanceOf(Date);
+    });
+    it('clears all action content on deletion and prevents late writes from restoring it', async () => {
+      const u = { id: 'a' } as never;
+      const req = randomUUID();
+      const c = await service.begin(u, 'p', 'private text', req);
+      await service.finish(u, 'p', c.id, req, 'reply');
+      const ids: string[] = [];
+      for (const state of [
+        'PENDING',
+        'RUNNING',
+        'SUCCEEDED',
+        'CANCELED',
+        'EXPIRED',
+        'REVIEW_REQUIRED',
+      ]) {
+        const id = randomUUID();
+        ids.push(id);
+        await setup.query(
+          `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,result,state,"expiresAt","conversationId") VALUES($1,'a','p','create_issue','{"title":"secret"}','{"title":"secret result"}',$2,NOW()+interval '10 minutes',$3)`,
+          [id, state, c.id],
+        );
+      }
+      await service.remove(u, 'p', c.id);
+      for (const id of ids) {
+        const row = (
+          await setup.query(
+            'SELECT payload,result,"contentClearedAt","conversationId" FROM "AssistantAction" WHERE id=$1',
+            [id],
+          )
+        ).rows[0];
+        expect(row.payload).toEqual({});
+        expect(row.result).toBeNull();
+        expect(row.contentClearedAt).toBeInstanceOf(Date);
+        expect(row.conversationId).toBeNull();
+      }
+      await setup.query(
+        `UPDATE "AssistantAction" SET state='SUCCEEDED',payload='{"title":"restored"}',result='{"title":"restored"}',"contentClearedAt"=NULL WHERE id=$1`,
+        [ids[1]],
+      );
+      const late = (
+        await setup.query(
+          'SELECT state,payload,result,"contentClearedAt" FROM "AssistantAction" WHERE id=$1',
+          [ids[1]],
+        )
+      ).rows[0];
+      expect(late.state).toBe('SUCCEEDED');
+      expect(late.payload).toEqual({});
+      expect(late.result).toBeNull();
+      expect(late.contentClearedAt).toBeInstanceOf(Date);
+      expect(
+        (
+          await setup.query(
+            'SELECT count(*)::int AS n FROM "AssistantMessage" WHERE "conversationId"=$1',
+            [c.id],
+          )
+        ).rows[0].n,
+      ).toBe(0);
+    });
+    it('bulk deletion clears successful receipts only in the selected user/project scope', async () => {
+      const ids: string[] = [];
+      for (const [userId, projectId] of [
+        ['b', 'p'],
+        ['b', 'q'],
+        ['a', 'p'],
+      ]) {
+        const req = randomUUID();
+        const u = { id: userId } as never;
+        const c = await service.begin(u, projectId, 'private', req);
+        await service.finish(u, projectId, c.id, req, 'reply');
+        const id = randomUUID();
+        ids.push(id);
+        await setup.query(
+          `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,result,state,"expiresAt","conversationId") VALUES($1,$2,$3,'create_issue','{"title":"secret"}','{"title":"result"}','SUCCEEDED',NOW()+interval '10 minutes',$4)`,
+          [id, userId, projectId, c.id],
+        );
+      }
+      await service.removeAll({ id: 'b' } as never, 'p', true);
+      for (let i = 0; i < ids.length; i++) {
+        const row = (
+          await setup.query(
+            'SELECT payload,result,"contentClearedAt" FROM "AssistantAction" WHERE id=$1',
+            [ids[i]],
+          )
+        ).rows[0];
+        expect(row.payload).toEqual(i === 0 ? {} : { title: 'secret' });
+        expect(row.result).toEqual(i === 0 ? null : { title: 'result' });
+      }
+    });
+    it('automatic expiry deletes history and sanitizes successful receipts', async () => {
+      const req = randomUUID();
+      const u = { id: 'b' } as never;
+      const c = await service.begin(u, 'q', 'expired private', req);
+      await service.finish(u, 'q', c.id, req, 'reply');
+      const id = randomUUID();
+      await setup.query(
+        `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,result,state,"expiresAt","conversationId") VALUES($1,'b','q','create_issue','{"title":"secret"}','{"title":"secret"}','SUCCEEDED',NOW()+interval '10 minutes',$2)`,
+        [id, c.id],
+      );
+      await setup.query(
+        `UPDATE "AssistantConversation" SET "expiresAt"=NOW()-interval '1 second' WHERE id=$1`,
+        [c.id],
+      );
+      service.onModuleInit();
+      for (let i = 0; i < 100; i++) {
+        if (
+          !(await setup.query('SELECT id FROM "AssistantConversation" WHERE id=$1', [c.id]))
+            .rowCount
+        )
+          break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      service.onModuleDestroy();
+      const row = (
+        await setup.query(
+          'SELECT payload,result,"contentClearedAt" FROM "AssistantAction" WHERE id=$1',
+          [id],
+        )
+      ).rows[0];
+      expect(row.payload).toEqual({});
+      expect(row.result).toBeNull();
+      expect(row.contentClearedAt).toBeInstanceOf(Date);
     });
     it('persists messages and never exposes another users conversation', async () => {
       const r = await service.begin({ id: 'a' } as never, 'p', 'hello', randomUUID());
@@ -210,7 +394,7 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
       ).rejects.toThrow();
     });
     it('uses the chosen inactivity window and renews it on a new turn', async () => {
-      await service.updateSettings({id:'c'} as never,'p',7);
+      await service.updateSettings({ id: 'c' } as never, 'p', 7);
       const request = randomUUID();
       const r = await service.begin({ id: 'c' } as never, 'p', 'retention', request);
       await service.finish({ id: 'c' } as never, 'p', r.id, request, 'answer');
@@ -260,7 +444,7 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
     });
     it('bulk deletion removes only the current user project and cancels pending confirmations', async () => {
       const c = { id: 'c' } as never;
-      await service.updateSettings(c,'p',7);
+      await service.updateSettings(c, 'p', 7);
       const own = await service.begin(c, 'p', 'delete me', randomUUID());
       const otherProject = await service.begin(c, 'q', 'keep project', randomUUID());
       const otherUser = await service.begin({ id: 'd' } as never, 'p', 'keep user', randomUUID());

@@ -42,6 +42,7 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
     this.cleaning = true;
     try {
       await this.db.$transaction(async (tx) => {
+        await tx.$executeRaw`UPDATE "AssistantAction" SET payload='{}'::jsonb,result=NULL,"contentClearedAt"=NOW(),state=CASE WHEN state='PENDING' THEN 'EXPIRED' ELSE state END WHERE "contentClearedAt" IS NULL AND state<>'RUNNING' AND "expiresAt"<NOW()-interval '1 day'`;
         await tx.$executeRaw`UPDATE "AssistantChatRequest" SET state='FAILED' WHERE state='PENDING' AND "expiresAt"<=NOW()`;
         await tx.$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE state='PENDING' AND "chatRequestId" IN (SELECT id FROM "AssistantChatRequest" WHERE state IN ('FAILED','CANCELED'))`;
         await tx.$executeRaw`DELETE FROM "AssistantMessage" m WHERE m.state<>'COMPLETE' AND NOT EXISTS(SELECT 1 FROM "AssistantChatRequest" r WHERE r.id=m."requestId" AND r.state='PENDING' AND r."expiresAt">NOW())`;

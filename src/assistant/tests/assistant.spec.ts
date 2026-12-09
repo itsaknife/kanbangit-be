@@ -99,6 +99,18 @@ describe('Assistant authorization and confirmation', () => {
     expect(await f.service.confirm(user as never, 'p', 'a')).toEqual({ result: { id: 'i' } });
     expect(f.issues.create).not.toHaveBeenCalled();
   });
+  it('returns a minimal receipt after history content was cleared without executing again', async () => {
+    const f = fixture();
+    f.db.$queryRaw.mockResolvedValueOnce([
+      { state: 'SUCCEEDED', payload: {}, result: null, contentClearedAt: new Date() },
+    ]);
+    expect(await f.service.confirm(user as never, 'p', 'a')).toEqual({
+      alreadyExecuted: true,
+      result: null,
+    });
+    expect(f.issues.create).not.toHaveBeenCalled();
+    expect(f.db.$executeRaw).not.toHaveBeenCalled();
+  });
   it('rejects replay of running action', async () => {
     const f = fixture();
     f.db.$queryRaw.mockResolvedValueOnce([

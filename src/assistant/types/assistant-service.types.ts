@@ -14,5 +14,6 @@ export interface Action {
   payload: Record<string, unknown>;
   state: string;
   result: unknown;
+  contentClearedAt?: Date | null;
   expiresAt: Date;
 }

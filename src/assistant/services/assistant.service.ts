@@ -182,8 +182,11 @@ export class AssistantService {
 
     await this.prisma.$executeRaw`
       UPDATE "AssistantAction"
-      SET payload = '{}'::jsonb, result = NULL, state = 'EXPIRED'
-      WHERE "expiresAt" < NOW() - interval '1 day' AND state <> 'EXPIRED'
+      SET payload = '{}'::jsonb, result = NULL,
+          "contentClearedAt" = COALESCE("contentClearedAt", NOW()),
+          state = CASE WHEN state = 'PENDING' THEN 'EXPIRED' ELSE state END
+      WHERE "expiresAt" < NOW() - interval '1 day' AND "contentClearedAt" IS NULL
+        AND state <> 'RUNNING'
     `;
 
     // Dọn dẹp session hết hạn và kiểm tra rate limit
@@ -517,6 +520,7 @@ export class AssistantService {
     }
 
     if (action.state === 'SUCCEEDED') {
+      if (action.contentClearedAt || !action.result) return { alreadyExecuted: true, result: null };
       const res = action.result as Record<string, unknown>;
       return {
         result: {

@@ -168,6 +168,9 @@ export class IssuesService {
           if (!current || current.updatedAt.toISOString() !== action.expectedUpdatedAt)
             throw new ConflictException('Issue changed since preview; prepare a new action');
         }
+        // Match conversation deletion's conversation -> action lock order.
+        if (action)
+          await tx.$queryRaw`SELECT c.id FROM "AssistantConversation" c JOIN "AssistantAction" a ON a."conversationId"=c.id WHERE a.id=${action.id} FOR KEY SHARE OF c`;
         const result = await fn(tx, member.id);
         if (action)
           await tx.$executeRaw`UPDATE "AssistantAction" SET state='SUCCEEDED',result=${JSON.stringify(result, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value))}::jsonb WHERE id=${action.id} AND state='RUNNING'`;

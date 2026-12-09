@@ -162,6 +162,7 @@ export class RepositoriesService {
       providerType: connected.providerType,
       githubSyncEnabled: connected.githubSyncEnabled,
       aiDuplicateDetectionEnabled: connected.aiDuplicateDetectionEnabled,
+      aiAssistantEnabled: connected.aiAssistantEnabled,
       name: connected.name,
       displayName: connected.displayName ?? connected.fullName,
       owner: connected.owner,

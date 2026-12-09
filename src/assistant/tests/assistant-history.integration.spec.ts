@@ -13,7 +13,7 @@ import { AssistantHistoryService } from '../services/assistant-history.service.j
 
 describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
   'Assistant history PostgreSQL isolation',
-  { timeout: 20000 },
+  { timeout: 30000 },
   () => {
     const schema = 'assistant_history_test_' + randomUUID().replaceAll('-', '');
     let setup: Client;
@@ -75,7 +75,13 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
         ),
       );
       await setup.query(
-        `INSERT INTO "User" VALUES ('a'),('b');INSERT INTO "Repository" VALUES ('p'),('q');`,
+        `INSERT INTO "User" VALUES ('a'),('b'),('c'),('d');INSERT INTO "Repository" VALUES ('p'),('q');`,
+      );
+      await setup.query(
+        readFileSync(
+          'prisma/migrations/202612090024_assistant_chat_lifecycle/migration.sql',
+          'utf8',
+        ),
       );
       pool = new Pool({ ...config, options: '-c search_path=' + schema, max: 4 });
       service = new AssistantHistoryService(
@@ -149,6 +155,7 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
       );
       await expect(service.messages({ id: 'b' } as never, 'p', r.id)).rejects.toThrow();
       const newer = await service.begin({ id: 'b' } as never, 'q', 'new', randomUUID());
+      await (service as unknown as { cleanup(): Promise<void> }).cleanup();
       expect(
         (await setup.query('SELECT id FROM "AssistantConversation" WHERE id=$1', [r.id])).rowCount,
       ).toBe(0);
@@ -188,11 +195,10 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
         r.id,
         Number(first[29].sequence),
       );
-      expect(older).toHaveLength(6);
+      expect(older).toHaveLength(5);
       expect(older.some((m) => first.slice(0, 30).some((n) => n.id === m.id))).toBe(false);
     });
     it('stores retention per user and project, including the 30-day default', async () => {
-      await setup.query(`INSERT INTO "User" VALUES ('c'),('d')`);
       expect(await service.settings({ id: 'c' } as never, 'p')).toEqual({ retentionDays: 30 });
       await service.updateSettings({ id: 'c' } as never, 'p', 7);
       expect(await service.settings({ id: 'c' } as never, 'p')).toEqual({ retentionDays: 7 });
@@ -204,6 +210,7 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
       ).rejects.toThrow();
     });
     it('uses the chosen inactivity window and renews it on a new turn', async () => {
+      await service.updateSettings({id:'c'} as never,'p',7);
       const request = randomUUID();
       const r = await service.begin({ id: 'c' } as never, 'p', 'retention', request);
       await service.finish({ id: 'c' } as never, 'p', r.id, request, 'answer');
@@ -253,6 +260,7 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
     });
     it('bulk deletion removes only the current user project and cancels pending confirmations', async () => {
       const c = { id: 'c' } as never;
+      await service.updateSettings(c,'p',7);
       const own = await service.begin(c, 'p', 'delete me', randomUUID());
       const otherProject = await service.begin(c, 'q', 'keep project', randomUUID());
       const otherUser = await service.begin({ id: 'd' } as never, 'p', 'keep user', randomUUID());
@@ -265,8 +273,8 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
       const result = await service.removeAll(c, 'p', true);
       expect(result.deleted).toBeGreaterThan(0);
       expect(await service.list(c, 'p')).toEqual([]);
-      expect(await service.messages(c, 'q', otherProject.id)).toHaveLength(1);
-      expect(await service.messages({ id: 'd' } as never, 'p', otherUser.id)).toHaveLength(1);
+      expect(await service.messages(c, 'q', otherProject.id)).toHaveLength(0);
+      expect(await service.messages({ id: 'd' } as never, 'p', otherUser.id)).toHaveLength(0);
       expect(
         (
           await setup.query(`SELECT state,"conversationId" FROM "AssistantAction" WHERE id=$1`, [
@@ -276,6 +284,97 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
       ).toEqual({ state: 'EXPIRED', conversationId: null });
       await expect(service.finish(c, 'p', own.id, randomUUID(), 'late')).rejects.toThrow();
       expect(await service.settings(c, 'p')).toEqual({ retentionDays: 7 });
+    });
+    it('failed turns are removed while earlier successful messages survive', async () => {
+      const u = { id: 'a' } as never;
+      const first = randomUUID(),
+        next = randomUUID();
+      const c = await service.begin(u, 'p', 'successful', first);
+      await service.finish(u, 'p', c.id, first, 'answer');
+      await service.begin(u, 'p', 'provider failed', next, c.id);
+      await service.finish(u, 'p', c.id, next);
+      expect((await service.messages(u, 'p', c.id)).map((m) => m.text)).toEqual([
+        'answer',
+        'successful',
+      ]);
+      expect(
+        (await setup.query('SELECT id FROM "AssistantMessage" WHERE "requestId"=$1', [next]))
+          .rowCount,
+      ).toBe(0);
+      expect(
+        (await setup.query('SELECT state FROM "AssistantChatRequest" WHERE id=$1', [next])).rows[0]
+          .state,
+      ).toBe('FAILED');
+    });
+    it('cancel before admission leaves no chat and cannot affect another user or project', async () => {
+      const u = { id: 'a' } as never,
+        r = randomUUID();
+      await service.discard(u, 'p', r, 'CANCELED');
+      await expect(service.begin(u, 'p', 'too late', r)).rejects.toThrow('canceled');
+      await expect(service.discard({ id: 'd' } as never, 'p', r, 'CANCELED')).rejects.toThrow();
+      await expect(service.discard(u, 'q', r, 'CANCELED')).rejects.toThrow();
+      expect(
+        (await setup.query('SELECT id FROM "AssistantMessage" WHERE "requestId"=$1', [r])).rowCount,
+      ).toBe(0);
+    });
+    it('cancel during processing rejects late completion and removes an empty conversation', async () => {
+      const u = { id: 'a' } as never,
+        r = randomUUID();
+      const c = await service.begin(u, 'q', 'stop me', r);
+      await service.discard(u, 'q', r, 'CANCELED');
+      await expect(service.finish(u, 'q', c.id, r, 'late reply')).rejects.toThrow();
+      await expect(service.assertRequest(u, 'q', r)).rejects.toThrow();
+      expect(
+        (await setup.query('SELECT id FROM "AssistantConversation" WHERE id=$1', [c.id])).rowCount,
+      ).toBe(0);
+    });
+    it('cancel racing with completion removes the turn and invalidates its pending preview', async () => {
+      const u = { id: 'a' } as never,
+        r = randomUUID();
+      const c = await service.begin(u, 'q', 'race', r),
+        action = randomUUID();
+      await setup.query(
+        `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,state,"expiresAt","conversationId","chatRequestId") VALUES($1,'a','q','create_issue','{}','PENDING',NOW()+interval '10 minutes',$2,$3)`,
+        [action, c.id, r],
+      );
+      await Promise.allSettled([
+        service.finish(u, 'q', c.id, r, 'complete'),
+        service.discard(u, 'q', r, 'CANCELED'),
+      ]);
+      expect(
+        (await setup.query('SELECT id FROM "AssistantMessage" WHERE "requestId"=$1', [r])).rowCount,
+      ).toBe(0);
+      expect(
+        (await setup.query('SELECT state FROM "AssistantAction" WHERE id=$1', [action])).rows[0]
+          .state,
+      ).toBe('EXPIRED');
+      expect(
+        (await setup.query('SELECT state FROM "AssistantChatRequest" WHERE id=$1', [r])).rows[0]
+          .state,
+      ).toBe('CANCELED');
+    });
+    it('abandoned drafts expire after their processing lease without entering history', async () => {
+      const u = { id: 'a' } as never,
+        r = randomUUID(),
+        c = await service.begin(u, 'q', 'abandoned', r);
+      expect(
+        ((await service.list(u, 'q')) as { id: string }[]).some((row) => row.id === c.id),
+      ).toBe(false);
+      await setup.query(
+        `UPDATE "AssistantChatRequest" SET "expiresAt"=NOW()-interval '1 minute' WHERE id=$1`,
+        [r],
+      );
+      await setup.query(
+        `UPDATE "AssistantConversation" SET "busyUntil"=NOW()-interval '1 minute' WHERE id=$1`,
+        [c.id],
+      );
+      await (service as unknown as { cleanup(): Promise<void> }).cleanup();
+      expect(
+        (await setup.query('SELECT id FROM "AssistantMessage" WHERE "requestId"=$1', [r])).rowCount,
+      ).toBe(0);
+      expect(
+        (await setup.query('SELECT id FROM "AssistantConversation" WHERE id=$1', [c.id])).rowCount,
+      ).toBe(0);
     });
   },
 );

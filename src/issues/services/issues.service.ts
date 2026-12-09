@@ -149,6 +149,14 @@ export class IssuesService {
         if (!member?.isActive || member.userId !== user.id)
           throw new ForbiddenException('Membership không còn hoạt động');
         const action = assistantActionContext.getStore();
+        if (action) {
+          const project = await tx.repository.findUnique({
+            where: { id: repoId },
+            select: { aiAssistantEnabled: true },
+          });
+          if (project?.aiAssistantEnabled === false)
+            throw new ForbiddenException('Assistant disabled');
+        }
         if (action && (action.userId !== user.id || action.projectId !== repoId))
           throw new ForbiddenException();
         if (action?.issueId) {

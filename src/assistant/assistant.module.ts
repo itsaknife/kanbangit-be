@@ -15,9 +15,10 @@ import { DashboardService } from '../dashboard/services/dashboard.service.js';
 import { AssistantService } from './services/assistant.service.js';
 
 import { AssistantController } from './controllers/assistant.controller.js';
+import { RealtimeModule } from '../realtime/realtime.module.js';
 
 @Module({
-  imports: [AiModule, AuthModule, AccessModule, IssuesModule],
+  imports: [AiModule, AuthModule, AccessModule, IssuesModule, RealtimeModule],
   providers: [AssistantService, DashboardService, AssistantHistoryService],
   controllers: [AssistantController],
 })

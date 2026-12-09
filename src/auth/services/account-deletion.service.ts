@@ -169,6 +169,7 @@ export class AccountDeletionService {
           await tx.notificationReceipt.deleteMany({ where: { userId: user.id } });
           await tx.notificationPreference.deleteMany({ where: { userId: user.id } });
           await tx.$executeRaw`DELETE FROM "AssistantHistoryPreference" WHERE "userId"=${user.id}`;
+          await tx.$executeRaw`DELETE FROM "AssistantChatRequest" WHERE "userId"=${user.id}`;
           await tx.$executeRaw`DELETE FROM "AssistantConversation" WHERE "userId"=${user.id}`;
           await tx.$executeRaw`DELETE FROM "AssistantAction" WHERE "userId"=${user.id}`;
           await tx.authIdentity.deleteMany({ where: { userId: user.id } });

@@ -29,6 +29,7 @@ model User {
 
   assistantConversations AssistantConversation[]
   assistantHistoryPreferences AssistantHistoryPreference[]
+  assistantChatRequests AssistantChatRequest[]
   assistantActions AssistantAction[]
   identities AuthIdentity[]
   connectedRepositories Repository[]
@@ -68,6 +69,7 @@ model AuthIdentity {
  @@index([email])
 }
 model Repository {
+  aiAssistantEnabled Boolean @default(true)
   aiDuplicateDetectionEnabled Boolean @default(true)
   githubSyncEnabled Boolean @default(true)
   displayName String?
@@ -89,6 +91,7 @@ model Repository {
 
   assistantConversations AssistantConversation[]
   assistantHistoryPreferences AssistantHistoryPreference[]
+  assistantChatRequests AssistantChatRequest[]
   assistantActions AssistantAction[]
   issues          Issue[]
   weeklySummaries WeeklySummary[]
@@ -526,6 +529,8 @@ model TeamMember {
 }
 
 model AssistantAction {
+ chatRequestId String?
+ @@index([chatRequestId],map:"AssistantAction_chatRequestId_idx")
  conversationId String?
  conversation AssistantConversation? @relation(fields:[conversationId], references:[id], onDelete:SetNull)
  id String @id
@@ -540,6 +545,20 @@ model AssistantAction {
  expiresAt DateTime
  createdAt DateTime @default(now())
  @@index([userId, projectId], map: "AssistantAction_scope_idx")
+}
+
+model AssistantChatRequest {
+ id String @id
+ userId String
+ user User @relation(fields:[userId],references:[id],onDelete:Cascade)
+ projectId String
+ project Repository @relation(fields:[projectId],references:[id],onDelete:Cascade)
+ conversationId String?
+ state String
+ expiresAt DateTime @db.Timestamptz(3)
+ createdAt DateTime @default(now()) @db.Timestamptz(3)
+ @@index([expiresAt],map:"AssistantChatRequest_expiry_idx")
+ @@index([userId,projectId],map:"AssistantChatRequest_scope_idx")
 }
 
 model AssistantHistoryPreference {

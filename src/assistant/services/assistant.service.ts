@@ -8,6 +8,7 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 
 import { randomUUID } from 'node:crypto';
@@ -45,11 +46,13 @@ import { AssistantHistoryService } from './assistant-history.service.js';
 import { collectReferences, presentAssistantText } from '../utils/assistant-presentation.js';
 
 import { classifyScope, replyInScope, scopeReply } from '../utils/assistant-scope.js';
+import { RealtimeGateway } from '../../realtime/gateways/realtime.gateway.js';
 
 @Injectable()
 export class AssistantService {
   private sessions = new Map<string, Session>();
   private rates = new Map<string, number[]>();
+  private activeRequests = 0;
 
   constructor(
     private access: AccessService,
@@ -58,11 +61,33 @@ export class AssistantService {
     private dashboard: DashboardService,
     private prisma: PrismaService,
     private history?: AssistantHistoryService,
+    private realtime?: RealtimeGateway,
   ) {}
 
   async capabilities(user: User, projectId: string) {
-    const { member } = await this.access.requireMember(user, projectId);
-    return { role: member.role, tools: TOOL_NAMES };
+    const { member, connected } = await this.access.requireMember(user, projectId);
+    const enabled = connected.aiAssistantEnabled !== false;
+    return { role: member.role, enabled, tools: enabled ? TOOL_NAMES : [] };
+  }
+
+  async setEnabled(user: User, projectId: string, enabled: boolean) {
+    await this.access.ownerTransaction(user, projectId, async (tx) => {
+      await tx.repository.update({
+        where: { id: projectId },
+        data: { aiAssistantEnabled: enabled },
+      });
+      if (!enabled)
+        await tx.$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE "projectId"=${projectId} AND state='PENDING'`;
+    });
+    this.realtime?.emitCollaborationChanged(projectId);
+    return { aiAssistantEnabled: enabled };
+  }
+
+  private async assertEnabled(user: User, projectId: string) {
+    const access = await this.access.requireMember(user, projectId);
+    if (access.connected.aiAssistantEnabled === false)
+      throw new ForbiddenException('Assistant disabled');
+    return access;
   }
 
   private async validateDto<T extends object>(
@@ -90,32 +115,53 @@ export class AssistantService {
     sessionId?: string,
     requestId?: string,
   ) {
-    if (!this.history) return this.respond(user, projectId, message, language, sessionId);
-    const req = requestId ?? randomUUID();
-    const turn = await this.history.begin(user, projectId, message, req, sessionId);
-    if (turn.replay) return turn.replay;
-    this.sessions.set(turn.id, {
-      userId: user.id,
-      projectId,
-      expires: Date.now() + 1800000,
-      busy: false,
-      contents: turn.contents.map((m) => ({
-        role: m.role === 'user' ? 'user' : 'model',
-        parts: [{ text: m.text }],
-      })),
-    });
+    await this.assertEnabled(user, projectId);
+    if (requestId && this.history) {
+      const replay = await this.history.replay(user, projectId, message, requestId, sessionId);
+      if (replay) return replay;
+    }
+    const now = Date.now();
+    const timestamps = (this.rates.get(user.id) ?? []).filter((t) => t > now - 60000);
+    if (timestamps.length >= 6 || this.activeRequests >= 200)
+      throw new HttpException('Assistant request limit', 429);
+    this.rates.set(user.id, [...timestamps, now]);
+    this.activeRequests++;
     try {
-      const reply = await this.respond(user, projectId, message, language, turn.id);
-      if (reply.action)
-        await this.prisma
-          .$executeRaw`UPDATE "AssistantAction" SET "conversationId"=${turn.id} WHERE id=${reply.action.id} AND "userId"=${user.id} AND "projectId"=${projectId}`;
-      await this.history.finish(user, projectId, turn.id, req, reply.text);
-      return reply;
-    } catch (error) {
-      await this.history.finish(user, projectId, turn.id, req).catch(() => undefined);
-      throw error;
+      if (!this.history) return await this.respond(user, projectId, message, language, sessionId);
+      const req = requestId ?? randomUUID();
+      const turn = await this.history.begin(user, projectId, message, req, sessionId);
+      if (turn.replay) return turn.replay;
+      this.sessions.set(turn.id, {
+        userId: user.id,
+        projectId,
+        expires: Date.now() + 1800000,
+        busy: false,
+        contents: turn.contents.map((m) => ({
+          role: m.role === 'user' ? 'user' : 'model',
+          parts: [{ text: m.text }],
+        })),
+      });
+      let actionId: string | undefined;
+      try {
+        const reply = await this.respond(user, projectId, message, language, turn.id, req);
+        actionId = reply.action?.id;
+        if (reply.action)
+          await this.prisma
+            .$executeRaw`UPDATE "AssistantAction" SET "conversationId"=${turn.id},"chatRequestId"=${req} WHERE id=${reply.action.id} AND "userId"=${user.id} AND "projectId"=${projectId}`;
+        await this.assertEnabled(user, projectId);
+        await this.history.finish(user, projectId, turn.id, req, reply.text);
+        return reply;
+      } catch (error) {
+        if (actionId)
+          await this.prisma
+            .$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE id=${actionId} AND state='PENDING'`;
+        await this.history.discard(user, projectId, req, 'FAILED', false).catch(() => undefined);
+        throw error;
+      } finally {
+        this.sessions.delete(turn.id);
+      }
     } finally {
-      this.sessions.delete(turn.id);
+      this.activeRequests--;
     }
   }
 
@@ -125,8 +171,9 @@ export class AssistantService {
     message: string,
     language: string,
     sessionId?: string,
+    requestId?: string,
   ) {
-    const { connected } = await this.access.requireMember(user, projectId);
+    const { connected } = await this.assertEnabled(user, projectId);
     this.gemini.assertProjectAllowed(connected);
 
     await this.prisma.$executeRaw`
@@ -150,11 +197,6 @@ export class AssistantService {
     }
 
     const userRates = (this.rates.get(user.id) ?? []).filter((time) => time > now - 60_000);
-    if (userRates.length >= 6) {
-      throw new HttpException('Too many assistant requests', 429);
-    }
-
-    userRates.push(now);
     this.rates.set(user.id, userRates);
 
     // Khởi tạo hoặc lấy session hiện tại
@@ -193,8 +235,10 @@ export class AssistantService {
       if (!scope.tools.length) return { sessionId: id, text: scopeReply(language, scope.intent) };
       const availableTools = assistantTools.filter((tool) => scope.tools.includes(tool.name ?? ''));
       for (let round = 0; round < 4; round++) {
-        await this.access.requireMember(user, projectId);
+        await this.assertEnabled(user, projectId);
+        if (requestId) await this.history?.assertRequest(user, projectId, requestId);
         const output = await this.gemini.assistant(contents, availableTools, language);
+        if (requestId) await this.history?.assertRequest(user, projectId, requestId);
 
         if (output.calls.length > 1) {
           throw new BadRequestException('Only one tool per step is supported');
@@ -223,7 +267,7 @@ export class AssistantService {
           throw new BadRequestException('Tool is not allowed');
         }
 
-        await this.access.requireMember(user, projectId);
+        await this.assertEnabled(user, projectId);
 
         // Nhóm tool chỉ đọc dữ liệu (Read-only)
         if (tool === 'search_issues' || tool === 'get_project_summary') {
@@ -288,8 +332,8 @@ export class AssistantService {
 
         const actionId = randomUUID();
         await this.prisma.$executeRaw`
-          INSERT INTO "AssistantAction" (id, "userId", "projectId", tool, payload, state, "expiresAt")
-          VALUES (${actionId}, ${user.id}, ${projectId}, ${tool}, ${JSON.stringify(payload)}::jsonb, 'PENDING', NOW() + interval '10 minutes')
+          INSERT INTO "AssistantAction" (id, "userId", "projectId", tool, payload, state, "expiresAt", "chatRequestId", "conversationId")
+          VALUES (${actionId}, ${user.id}, ${projectId}, ${tool}, ${JSON.stringify(payload)}::jsonb, 'PENDING', NOW() + interval '10 minutes', ${requestId ?? null}, ${requestId ? id : null})
         `;
 
         session.contents = [
@@ -432,8 +476,25 @@ export class AssistantService {
     };
   }
 
-  async confirm(user: User, projectId: string, id: string) {
+  async cancel(user: User, projectId: string, id: string) {
     await this.access.requireMember(user, projectId);
+    const changed = await this.prisma.$executeRaw`
+      UPDATE "AssistantAction" SET state = 'CANCELED', payload = '{}'::jsonb
+      WHERE id = ${id} AND "userId" = ${user.id} AND "projectId" = ${projectId}
+        AND state = 'PENDING'
+    `;
+    if (changed) return { canceled: true };
+    const rows = await this.prisma.$queryRaw<{ state: string }[]>`
+      SELECT state FROM "AssistantAction"
+      WHERE id = ${id} AND "userId" = ${user.id} AND "projectId" = ${projectId}
+    `;
+    if (!rows[0]) throw new NotFoundException();
+    if (rows[0].state === 'CANCELED') return { canceled: true };
+    throw new ConflictException('Action is no longer pending; it cannot be canceled');
+  }
+
+  async confirm(user: User, projectId: string, id: string) {
+    await this.assertEnabled(user, projectId);
 
     const rows = await this.prisma.$queryRaw<Action[]>`
       SELECT * FROM "AssistantAction"

@@ -14,7 +14,7 @@ function fixture(options: { previous?: unknown[]; owned?: unknown[]; replies?: u
       if (sql.includes("role='assistant'")) return options.replies ?? [];
       return [];
     }),
-    $executeRaw: vi.fn(async () => 1),
+    $executeRaw: vi.fn(async (..._args: unknown[]) => 1),
     $transaction: vi.fn(),
   };
   db.$transaction.mockImplementation(async (fn) => fn(db));
@@ -43,7 +43,11 @@ describe('Private persistent chat history', () => {
     });
     const r = await f.service.begin(user as never, 'p', 'hello', 'request');
     expect(r.replay).toEqual({ sessionId: 'c', text: 'Saved preview', action: undefined });
-    expect(f.db.$executeRaw).not.toHaveBeenCalled();
+    expect(
+      f.db.$executeRaw.mock.calls.some((call) =>
+        String(call[0]).includes('INSERT INTO "AssistantMessage"'),
+      ),
+    ).toBe(false);
   });
   it('rejects same request id with changed payload', async () => {
     const f = fixture({

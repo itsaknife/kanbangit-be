@@ -24,6 +24,7 @@ import type { User } from '../../generated/prisma/client.js';
 export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   private cleaning = false;
+  private lastCleanup = 0;
   private readonly logger = new Logger(AssistantHistoryService.name);
   onModuleInit() {
     const clean = () => {
@@ -36,11 +37,17 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() {
     if (this.timer) clearInterval(this.timer);
   }
-  private async cleanup() {
-    if (this.cleaning) return;
+  private async cleanup(force = true) {
+    if (this.cleaning || (!force && Date.now() - this.lastCleanup < 60000)) return;
     this.cleaning = true;
     try {
       await this.db.$transaction(async (tx) => {
+        await tx.$executeRaw`UPDATE "AssistantChatRequest" SET state='FAILED' WHERE state='PENDING' AND "expiresAt"<=NOW()`;
+        await tx.$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE state='PENDING' AND "chatRequestId" IN (SELECT id FROM "AssistantChatRequest" WHERE state IN ('FAILED','CANCELED'))`;
+        await tx.$executeRaw`DELETE FROM "AssistantMessage" m WHERE m.state<>'COMPLETE' AND NOT EXISTS(SELECT 1 FROM "AssistantChatRequest" r WHERE r.id=m."requestId" AND r.state='PENDING' AND r."expiresAt">NOW())`;
+        await tx.$executeRaw`UPDATE "AssistantConversation" SET "busyUntil"=NULL,"activeRequestId"=NULL WHERE "busyUntil"<=NOW()`;
+        await tx.$executeRaw`DELETE FROM "AssistantConversation" c WHERE (c."busyUntil" IS NULL OR c."busyUntil"<=NOW()) AND NOT EXISTS(SELECT 1 FROM "AssistantMessage" m WHERE m."conversationId"=c.id)`;
+        await tx.$executeRaw`DELETE FROM "AssistantChatRequest" WHERE "expiresAt"<NOW()-interval '1 day' AND state<>'PENDING'`;
         const expired = await tx.$queryRaw<
           { id: string }[]
         >`SELECT id FROM "AssistantConversation" WHERE "expiresAt"<NOW() ORDER BY "expiresAt" LIMIT 50 FOR UPDATE SKIP LOCKED`;
@@ -52,12 +59,52 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
       });
     } finally {
       this.cleaning = false;
+      this.lastCleanup = Date.now();
     }
   }
   constructor(
     private db: PrismaService,
     private access: AccessService,
   ) {}
+  async replay(u: User, p: string, message: string, r: string, c?: string) {
+    const rows = await this.db.$queryRaw<{ conversationId: string; text: string; reply: string }[]>`
+      SELECT c.id AS "conversationId",m.text,a.text AS reply FROM "AssistantMessage" m JOIN "AssistantConversation" c ON c.id=m."conversationId" JOIN "AssistantMessage" a ON a."conversationId"=c.id AND a."requestId"=m."requestId" AND a.role='assistant' WHERE m."requestId"=${r} AND m.role='user' AND m.state='COMPLETE' AND c."userId"=${u.id} AND c."projectId"=${p} AND c."expiresAt">NOW()
+    `;
+    if (!rows[0]) return undefined;
+    if (rows[0].text !== message || (c && rows[0].conversationId !== c))
+      throw new ConflictException('Request ID reused');
+    return { sessionId: rows[0].conversationId, text: rows[0].reply, action: undefined };
+  }
+  async assertRequest(u: User, p: string, r: string) {
+    const rows = await this.db.$queryRaw<
+      { state: string }[]
+    >`SELECT state FROM "AssistantChatRequest" WHERE id=${r} AND "userId"=${u.id} AND "projectId"=${p} AND "expiresAt">NOW()`;
+    if (rows[0]?.state !== 'PENDING') throw new ConflictException('Request canceled or expired');
+  }
+
+  async discard(u: User, p: string, r: string, state: 'FAILED' | 'CANCELED', checkAccess = true) {
+    if (checkAccess) await this.access.requireMember(u, p);
+    await this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([u.id, p])},1))::text`;
+      const rows = await tx.$queryRaw<
+        { userId: string; projectId: string; state: string; conversationId: string | null }[]
+      >`SELECT "userId","projectId",state,"conversationId" FROM "AssistantChatRequest" WHERE id=${r} FOR UPDATE`;
+      const previous = rows[0];
+      if (previous && (previous.userId !== u.id || previous.projectId !== p))
+        throw new NotFoundException();
+      if (previous?.state === 'CANCELED' || (state === 'FAILED' && previous?.state === 'COMPLETE'))
+        return;
+      await tx.$executeRaw`INSERT INTO "AssistantChatRequest"(id,"userId","projectId",state,"expiresAt") VALUES(${r},${u.id},${p},${state},NOW()+interval '1 day') ON CONFLICT(id) DO UPDATE SET state=EXCLUDED.state,"expiresAt"=EXCLUDED."expiresAt"`;
+      await tx.$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE "chatRequestId"=${r} AND "userId"=${u.id} AND "projectId"=${p} AND state='PENDING'`;
+      if (previous?.conversationId) {
+        const c = previous.conversationId;
+        await tx.$executeRaw`DELETE FROM "AssistantMessage" WHERE "conversationId"=${c} AND "requestId"=${r}`;
+        await tx.$executeRaw`UPDATE "AssistantConversation" SET "busyUntil"=NULL,"activeRequestId"=NULL WHERE id=${c} AND "activeRequestId"=${r}`;
+        await tx.$executeRaw`DELETE FROM "AssistantConversation" c WHERE c.id=${c} AND NOT EXISTS(SELECT 1 FROM "AssistantMessage" m WHERE m."conversationId"=c.id)`;
+      }
+    });
+    return { canceled: true };
+  }
   async settings(u: User, p: string) {
     await this.access.requireMember(u, p);
     const rows = await this.db.$queryRaw<{ retentionDays: number }[]>`
@@ -84,6 +131,7 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
     const deleted = await this.db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([u.id, p])},1))::text`;
       await tx.$queryRaw`SELECT id FROM "AssistantConversation" WHERE "userId"=${u.id} AND "projectId"=${p} ORDER BY id FOR UPDATE`;
+      await tx.$executeRaw`UPDATE "AssistantChatRequest" SET state='CANCELED',"expiresAt"=NOW()+interval '1 day' WHERE "userId"=${u.id} AND "projectId"=${p} AND state='PENDING'`;
       await tx.$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE state='PENDING' AND "conversationId" IN (SELECT id FROM "AssistantConversation" WHERE "userId"=${u.id} AND "projectId"=${p})`;
       return tx.$executeRaw`DELETE FROM "AssistantConversation" WHERE "userId"=${u.id} AND "projectId"=${p}`;
     });
@@ -92,13 +140,13 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
   async list(u: User, p: string, before?: string) {
     await this.access.requireMember(u, p);
     return this.db
-      .$queryRaw`SELECT id,title,"createdAt","updatedAt" FROM "AssistantConversation" WHERE "userId"=${u.id} AND "projectId"=${p} AND "expiresAt">NOW() AND (${before ?? null}::text IS NULL OR ("updatedAt",id) < (SELECT "updatedAt",id FROM "AssistantConversation" WHERE id=${before ?? null} AND "userId"=${u.id} AND "projectId"=${p})) ORDER BY "updatedAt" DESC,id DESC LIMIT 21`;
+      .$queryRaw`SELECT id,title,"createdAt","updatedAt" FROM "AssistantConversation" WHERE "userId"=${u.id} AND "projectId"=${p} AND "expiresAt">NOW() AND EXISTS(SELECT 1 FROM "AssistantMessage" m WHERE m."conversationId"="AssistantConversation".id AND m.state='COMPLETE') AND (${before ?? null}::text IS NULL OR ("updatedAt",id) < (SELECT "updatedAt",id FROM "AssistantConversation" WHERE id=${before ?? null} AND "userId"=${u.id} AND "projectId"=${p})) ORDER BY "updatedAt" DESC,id DESC LIMIT 21`;
   }
   async messages(u: User, p: string, c: string, before?: number) {
     await this.owned(u, p, c);
     return this.db.$queryRaw<
       Message[]
-    >`SELECT id,role,text,"requestId",state,"createdAt",sequence::text AS sequence FROM "AssistantMessage" WHERE "conversationId"=${c} AND (${before ?? null}::bigint IS NULL OR sequence < ${before ?? null}) ORDER BY "AssistantMessage".sequence DESC LIMIT 31`;
+    >`SELECT id,role,text,"requestId",state,"createdAt",sequence::text AS sequence FROM "AssistantMessage" WHERE "conversationId"=${c} AND state='COMPLETE' AND (${before ?? null}::bigint IS NULL OR sequence < ${before ?? null}) ORDER BY "AssistantMessage".sequence DESC LIMIT 31`;
   }
   private async owned(u: User, p: string, c: string) {
     await this.access.requireMember(u, p);
@@ -112,6 +160,7 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
     await this.db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([u.id, p])},1))::text`;
       await tx.$queryRaw`SELECT id FROM "AssistantConversation" WHERE id=${c} FOR UPDATE`;
+      await tx.$executeRaw`UPDATE "AssistantChatRequest" SET state='CANCELED',"expiresAt"=NOW()+interval '1 day' WHERE "conversationId"=${c} AND "userId"=${u.id} AND "projectId"=${p} AND state='PENDING'`;
       await tx.$executeRaw`UPDATE "AssistantAction" SET state='EXPIRED',payload='{}'::jsonb WHERE "conversationId"=${c} AND state='PENDING'`;
       await tx.$executeRaw`DELETE FROM "AssistantConversation" WHERE id=${c} AND "userId"=${u.id} AND "projectId"=${p}`;
     });
@@ -119,7 +168,7 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
   }
   async begin(u: User, p: string, message: string, requestId: string, conversationId?: string) {
     await this.access.requireMember(u, p);
-    await this.cleanup();
+    await this.cleanup(false);
     return this.db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([u.id, p])},1))::text`;
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${u.id + requestId},0))::text`;
@@ -150,6 +199,11 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
         };
       }
       const id = conversationId ?? randomUUID();
+      const requests = await tx.$queryRaw<
+        { state: string; userId: string; projectId: string }[]
+      >`SELECT state,"userId","projectId" FROM "AssistantChatRequest" WHERE id=${requestId} FOR UPDATE`;
+      if (requests.length) throw new ConflictException('Request canceled or already submitted');
+      await tx.$executeRaw`INSERT INTO "AssistantChatRequest"(id,"userId","projectId","conversationId",state,"expiresAt") VALUES(${requestId},${u.id},${p},${id},'PENDING',NOW()+interval '10 minutes')`;
       const preferences = await tx.$queryRaw<
         { retentionDays: number }[]
       >`SELECT "retentionDays" FROM "AssistantHistoryPreference" WHERE "userId"=${u.id} AND "projectId"=${p}`;
@@ -162,7 +216,7 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
       if (!owned.length) throw new NotFoundException('Conversation not found');
       if (owned[0].busyUntil && owned[0].busyUntil.getTime() > Date.now())
         throw new ConflictException('Conversation is processing');
-      await tx.$executeRaw`UPDATE "AssistantConversation" SET "busyUntil"=NOW()+interval '10 minutes',"activeRequestId"=${requestId},"updatedAt"=NOW(),"expiresAt"=NOW()+make_interval(days => ${retentionDays}::int) WHERE id=${id}`;
+      await tx.$executeRaw`UPDATE "AssistantConversation" SET "busyUntil"=NOW()+interval '10 minutes',"activeRequestId"=${requestId} WHERE id=${id}`;
       const contents = await tx.$queryRaw<
         Message[]
       >`SELECT * FROM "AssistantMessage" WHERE "conversationId"=${id} AND state='COMPLETE' ORDER BY sequence DESC LIMIT 8`;
@@ -171,9 +225,18 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
     });
   }
   async finish(u: User, p: string, c: string, r: string, text?: string) {
+    if (text === undefined) {
+      await this.discard(u, p, r, 'FAILED', false);
+      return;
+    }
     await this.access.requireMember(u, p);
     await this.db.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([u.id, p])},1))::text`;
+      const request = await tx.$queryRaw<
+        { state: string }[]
+      >`SELECT state FROM "AssistantChatRequest" WHERE id=${r} AND "userId"=${u.id} AND "projectId"=${p} AND "expiresAt">NOW() FOR UPDATE`;
+      if (request[0]?.state !== 'PENDING')
+        throw new ConflictException('Request canceled or expired');
       const owned = await tx.$queryRaw<
         unknown[]
       >`SELECT id FROM "AssistantConversation" WHERE id=${c} AND "userId"=${u.id} AND "projectId"=${p} AND "activeRequestId"=${r} AND "expiresAt">NOW() FOR UPDATE`;
@@ -186,6 +249,7 @@ export class AssistantHistoryService implements OnModuleInit, OnModuleDestroy {
       >`SELECT "retentionDays" FROM "AssistantHistoryPreference" WHERE "userId"=${u.id} AND "projectId"=${p}`;
       const retentionDays = preferences[0]?.retentionDays ?? DEFAULT_ASSISTANT_RETENTION_DAYS;
       await tx.$executeRaw`UPDATE "AssistantConversation" SET "busyUntil"=NULL,"activeRequestId"=NULL,"updatedAt"=NOW(),"expiresAt"=NOW()+make_interval(days => ${retentionDays}::int) WHERE id=${c} AND "expiresAt">NOW()`;
+      await tx.$executeRaw`UPDATE "AssistantChatRequest" SET state='COMPLETE',"expiresAt"=NOW()+interval '1 day' WHERE id=${r}`;
     });
   }
 }

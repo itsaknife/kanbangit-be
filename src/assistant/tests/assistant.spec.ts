@@ -36,6 +36,48 @@ function fixture() {
 }
 
 describe('Assistant authorization and confirmation', () => {
+  it('cancels a pending action without calling a domain mutation', async () => {
+    const f = fixture();
+    expect(await f.service.cancel(user as never, 'p', 'a')).toEqual({ canceled: true });
+    const [sql, ...args] = f.db.$executeRaw.mock.calls[0] as unknown as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    expect(sql.join('')).toContain("AND state = 'PENDING'");
+    expect(sql.join('')).toContain("state = 'CANCELED'");
+    expect(args).toEqual(['a', 'u', 'p']);
+    expect(f.issues.create).not.toHaveBeenCalled();
+    f.db.$queryRaw.mockResolvedValueOnce([
+      { state: 'CANCELED', expiresAt: new Date(Date.now() + 60000) },
+    ]);
+    await expect(f.service.confirm(user as never, 'p', 'a')).rejects.toThrow();
+  });
+  it('rejects cancellation before database access if membership fails', async () => {
+    const f = fixture();
+    f.access.requireMember.mockRejectedValueOnce(new Error('Forbidden'));
+    await expect(f.service.cancel(user as never, 'p', 'a')).rejects.toThrow('Forbidden');
+    expect(f.db.$executeRaw).not.toHaveBeenCalled();
+  });
+  it('does not expose an action outside the user/project scope', async () => {
+    const f = fixture();
+    f.db.$executeRaw.mockResolvedValueOnce(0);
+    await expect(f.service.cancel(user as never, 'other', 'a')).rejects.toThrow();
+  });
+  it.each(['RUNNING', 'SUCCEEDED', 'EXPIRED', 'REVIEW_REQUIRED'])(
+    'rejects cancel of %s action',
+    async (state) => {
+      const f = fixture();
+      f.db.$executeRaw.mockResolvedValueOnce(0);
+      f.db.$queryRaw.mockResolvedValueOnce([{ state }]);
+      await expect(f.service.cancel(user as never, 'p', 'a')).rejects.toThrow('cannot be canceled');
+    },
+  );
+  it('accepts repeated cancel without changing history', async () => {
+    const f = fixture();
+    f.db.$executeRaw.mockResolvedValueOnce(0);
+    f.db.$queryRaw.mockResolvedValueOnce([{ state: 'CANCELED' }]);
+    expect(await f.service.cancel(user as never, 'p', 'a')).toEqual({ canceled: true });
+  });
   it('advertises only five allowed tools, no delete or administration', () => {
     expect(assistantTools.map((t) => t.name)).toHaveLength(5);
     expect(assistantTools.some((t) => t.name?.includes('delete'))).toBe(false);

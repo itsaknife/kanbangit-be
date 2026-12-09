@@ -35,6 +35,11 @@ import {
   SyncDependencyError,
 } from '../utils/sync.rules.js';
 import { SYNC_CONCURRENCY } from '../constants/sync-rules.constants.js';
+import {
+  DEFAULT_SYNC_WORKER_CONCURRENCY,
+  DATABASE_CONNECT_TIMEOUT_MS,
+  DATABASE_IDLE_TIMEOUT_MS,
+} from '../../common/constants/database-pool.constants.js';
 
 @Injectable()
 export class SyncWorker implements OnModuleInit, OnModuleDestroy {
@@ -43,17 +48,23 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
   private timer?: ReturnType<typeof setInterval>;
   private running?: Promise<void>;
   private stopped = false;
+  private readonly concurrency: number;
   constructor(
     private readonly prisma: PrismaService,
     private readonly github: GithubService,
     private readonly realtime: RealtimeGateway,
     private readonly config: ConfigService<Env, true>,
   ) {
+    this.concurrency = Math.min(
+      SYNC_CONCURRENCY,
+      config.get('SYNC_WORKER_CONCURRENCY', { infer: true }) ?? DEFAULT_SYNC_WORKER_CONCURRENCY,
+    );
     this.pool = new Pool({
       connectionString: config.get('DATABASE_URL', { infer: true }),
       ssl: config.get('DATABASE_SSL', { infer: true }) ? { rejectUnauthorized: false } : false,
-      max: SYNC_CONCURRENCY,
-      connectionTimeoutMillis: 10000,
+      max: this.concurrency,
+      connectionTimeoutMillis: DATABASE_CONNECT_TIMEOUT_MS,
+      idleTimeoutMillis: DATABASE_IDLE_TIMEOUT_MS,
     });
     this.pool.on('error', (error) =>
       this.logger.error(
@@ -103,7 +114,7 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
     if (!jobs.length) return;
     let next = 0;
     await Promise.all(
-      Array.from({ length: SYNC_CONCURRENCY }, async (_, slot) => {
+      Array.from({ length: Math.min(this.concurrency, jobs.length) }, async (_, slot) => {
         const client = await syncDrainStep('pool-connect', () => this.pool.connect());
         let locked = false;
         let connectionLost = false;
@@ -129,10 +140,18 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
             } catch {
               this.logger.error('Lượt xử lý GitHub Sync bị gián đoạn; outbox sẽ được khôi phục.');
             } finally {
-              if (!connectionLost)
-                await syncDrainStep('issue-unlock', () =>
-                  this.unlock(client, `kanbangit-sync-issue:${job.issueId}`),
-                );
+              if (!connectionLost) {
+                try {
+                  await syncDrainStep('issue-unlock', () =>
+                    this.unlock(client, `kanbangit-sync-issue:${job.issueId}`),
+                  );
+                } catch (error) {
+                  connectionLost = true;
+                  this.logger.error(
+                    `Không thể nhả khóa Issue; đóng kết nối. [${syncDrainDiagnostic(error, 'issue-unlock')}]`,
+                  );
+                }
+              }
             }
           }
         } finally {
@@ -141,6 +160,11 @@ export class SyncWorker implements OnModuleInit, OnModuleDestroy {
               await syncDrainStep('slot-unlock', () =>
                 this.unlock(client, `kanbangit-sync-slot:${slot}`),
               );
+          } catch (error) {
+            connectionLost = true;
+            this.logger.error(
+              `Không thể nhả khóa worker; đóng kết nối. [${syncDrainDiagnostic(error, 'slot-unlock')}]`,
+            );
           } finally {
             client.removeListener('error', onError);
             client.release(connectionLost);

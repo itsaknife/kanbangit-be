@@ -87,6 +87,10 @@ describe('Assistant project switch and admission', () => {
       text: 'already done',
       action: undefined,
     } as never);
+    vi.spyOn(f.service, 'recover').mockResolvedValueOnce({
+      state: 'COMPLETE',
+      reply: { sessionId: 'c', text: 'already done' },
+    });
     expect(await f.service.chat(u, 'p', 'hello', 'en', undefined, 'old')).toMatchObject({
       text: 'already done',
     });

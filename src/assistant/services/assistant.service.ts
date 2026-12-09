@@ -2,6 +2,7 @@ import { TOOL_NAMES } from '../constants/assistant-service.constants.js';
 import { assistantTools } from '../constants/assistant-service.constants.js';
 import type { Session } from '../types/assistant-service.types.js';
 import type { Action } from '../types/assistant-service.types.js';
+import type { RecoveryReply, RecoveryRow } from '../types/assistant-recovery.types.js';
 import {
   BadRequestException,
   ConflictException,
@@ -122,7 +123,17 @@ export class AssistantService {
     await this.assertEnabled(user, projectId);
     if (requestId && this.history) {
       const replay = await this.history.replay(user, projectId, message, requestId, sessionId);
-      if (replay) return replay;
+      if (replay) {
+        const recovered = await this.recover(user, projectId, requestId);
+        return (
+          recovered.reply ?? {
+            sessionId: replay.sessionId,
+            text: '',
+            action: undefined,
+            recoveryState: recovered.state,
+          }
+        );
+      }
     }
     const now = Date.now();
     const timestamps = (this.rates.get(user.id) ?? []).filter((t) => t > now - 60000);
@@ -134,7 +145,17 @@ export class AssistantService {
       if (!this.history) return await this.respond(user, projectId, message, language, sessionId);
       const req = requestId ?? randomUUID();
       const turn = await this.history.begin(user, projectId, message, req, sessionId);
-      if (turn.replay) return turn.replay;
+      if (turn.replay) {
+        const recovered = await this.recover(user, projectId, req);
+        return (
+          recovered.reply ?? {
+            sessionId: turn.replay.sessionId,
+            text: '',
+            action: undefined,
+            recoveryState: recovered.state,
+          }
+        );
+      }
       this.sessions.set(turn.id, {
         userId: user.id,
         projectId,
@@ -487,6 +508,68 @@ export class AssistantService {
       },
       internalReferences: { trackers, members },
     };
+  }
+
+  async recover(user: User, projectId: string, requestId: string): Promise<RecoveryReply> {
+    const { connected } = await this.access.requireMember(user, projectId);
+    const rows = await this.prisma.$queryRaw<RecoveryRow[]>`
+      SELECT r.state,r."expiresAt" AS "requestExpiresAt",c.id AS "conversationId",c."expiresAt" AS "conversationExpiresAt",
+        m.text AS "userText",reply.text,a.id AS "actionId",a.state AS "actionState",a."expiresAt"::timestamptz AS "actionExpiresAt",a.payload,a.tool,a."contentClearedAt"
+      FROM "AssistantChatRequest" r
+      LEFT JOIN "AssistantConversation" c ON c.id=r."conversationId" AND c."userId"=r."userId" AND c."projectId"=r."projectId"
+      LEFT JOIN "AssistantMessage" m ON m."conversationId"=c.id AND m."requestId"=r.id AND m.role='user' AND m.state='COMPLETE'
+      LEFT JOIN "AssistantMessage" reply ON reply."conversationId"=c.id AND reply."requestId"=r.id AND reply.role='assistant' AND reply.state='COMPLETE'
+      LEFT JOIN "AssistantAction" a ON a."chatRequestId"=r.id AND a."userId"=r."userId" AND a."projectId"=r."projectId" AND a."conversationId"=c.id
+      WHERE r.id=${requestId} AND r."userId"=${user.id} AND r."projectId"=${projectId}
+      ORDER BY a."createdAt" DESC LIMIT 1
+    `;
+    const row = rows[0];
+    if (!row) return { state: 'NOT_FOUND' };
+    if (row.state === 'CANCELED' || row.state === 'FAILED') return { state: row.state };
+    if (row.requestExpiresAt.getTime() <= Date.now()) return { state: 'EXPIRED' };
+    if (row.state === 'PENDING') return { state: 'PROCESSING' };
+    if (
+      !row.conversationId ||
+      !row.conversationExpiresAt ||
+      row.conversationExpiresAt.getTime() <= Date.now() ||
+      row.text === null
+    )
+      return { state: 'UNAVAILABLE' };
+    if (row.actionState === 'SUCCEEDED') return { state: 'SUCCEEDED' };
+    if (row.actionState === 'RUNNING') return { state: 'PROCESSING' };
+    if (
+      row.actionId &&
+      (row.actionState !== 'PENDING' ||
+        row.contentClearedAt ||
+        !row.actionExpiresAt ||
+        row.actionExpiresAt.getTime() <= Date.now())
+    )
+      return { state: row.actionState === 'CANCELED' ? 'CANCELED' : 'EXPIRED' };
+    const reply: NonNullable<RecoveryReply['reply']> = {
+      sessionId: row.conversationId,
+      text: row.text,
+    };
+    if (row.actionId && row.tool && row.payload) {
+      if (connected.aiAssistantEnabled === false) return { state: 'DISABLED' };
+      let before: unknown = null;
+      if (row.tool !== 'create_issue') {
+        try {
+          before = await this.issues.get(user, projectId, String(row.payload.issueId ?? ''));
+        } catch {
+          return { state: 'STALE' };
+        }
+        if ((before as { updatedAt: string }).updatedAt !== row.payload._expectedUpdatedAt)
+          return { state: 'STALE' };
+      }
+      reply.action = {
+        id: row.actionId,
+        tool: row.tool,
+        payload: row.payload,
+        before,
+        preview: await this.preview(projectId, row.payload, before),
+      };
+    }
+    return { state: 'COMPLETE', userText: row.userText ?? undefined, reply };
   }
 
   async cancel(user: User, projectId: string, id: string) {

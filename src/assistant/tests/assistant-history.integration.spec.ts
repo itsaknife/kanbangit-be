@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 import { AssistantHistoryService } from '../services/assistant-history.service.js';
+import { AssistantService } from '../services/assistant.service.js';
 
 describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
   'Assistant history PostgreSQL isolation',
@@ -107,6 +108,44 @@ describe.skipIf(process.env.RUN_ASSISTANT_HISTORY_DB_TESTS !== '1')(
           await setup.query('DROP SCHEMA "' + schema + '" CASCADE');
         await setup.end();
       }
+    });
+    it('recovers the original pending preview from its request without extending TTL and blocks deleted history', async () => {
+      const u = { id: 'a' } as never,
+        requestId = randomUUID();
+      const c = await service.begin(u, 'q', 'create task', requestId);
+      await service.finish(u, 'q', c.id, requestId, 'Review changes');
+      const id = randomUUID();
+      await setup.query(
+        `INSERT INTO "AssistantAction"(id,"userId","projectId",tool,payload,state,"expiresAt","conversationId","chatRequestId") VALUES($1,'a','q','create_issue','{"title":"Task","trackerId":"t","status":"todo","priority":"normal"}','PENDING',NOW()+interval '10 minutes',$2,$3)`,
+        [id, c.id, requestId],
+      );
+      const db = {
+        ...(adapter(pool) as object),
+        tracker: { findFirst: async () => ({ name: 'Task' }) },
+      };
+      const assistant = new AssistantService(
+        { requireMember: async () => ({ connected: { aiAssistantEnabled: true } }) } as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        db as never,
+      );
+      const before = (
+        await setup.query('SELECT "expiresAt" FROM "AssistantAction" WHERE id=$1', [id])
+      ).rows[0].expiresAt;
+      const result = await assistant.recover(u, 'q', requestId);
+      expect(result.reply?.action?.id).toBe(id);
+      expect(result.reply?.action?.preview).toContainEqual({ field: 'priority', value: 'normal' });
+      expect(
+        (await setup.query('SELECT "expiresAt" FROM "AssistantAction" WHERE id=$1', [id])).rows[0]
+          .expiresAt,
+      ).toEqual(before);
+      expect(await assistant.recover({ id: 'b' } as never, 'q', requestId)).toEqual({
+        state: 'NOT_FOUND',
+      });
+      expect(await assistant.recover(u, 'p', requestId)).toEqual({ state: 'NOT_FOUND' });
+      await service.remove(u, 'q', c.id);
+      expect(await assistant.recover(u, 'q', requestId)).toEqual({ state: 'UNAVAILABLE' });
     });
     it('migration sanitizes orphan receipts while preserving successful execution status', async () => {
       const row = (

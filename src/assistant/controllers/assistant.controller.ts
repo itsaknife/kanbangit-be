@@ -1,7 +1,6 @@
 import { ChatDto } from '../dto/assistant-controller.dto.js';
 import { DeleteHistoryDto, HistorySettingsDto } from '../dto/history-settings.dto.js';
 import { AssistantSettingsDto } from '../dto/assistant-settings.dto.js';
-import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -12,7 +11,6 @@ import {
   Get,
   Post,
   Patch,
-  Res,
   Param,
   ParseUUIDPipe,
   UseGuards,
@@ -55,6 +53,13 @@ export class AssistantController {
     @Param('requestId', ParseUUIDPipe) r: string,
   ) {
     return this.history.discard(u, p, r, 'CANCELED');
+  }
+  @Get('requests/:requestId') recoverRequest(
+    @CurrentUser() u: User,
+    @Param('projectId', ParseUUIDPipe) p: string,
+    @Param('requestId', ParseUUIDPipe) r: string,
+  ) {
+    return this.assistant.recover(u, p, r);
   }
   @Get('history-settings') settings(
     @CurrentUser() u: User,
@@ -109,15 +114,8 @@ export class AssistantController {
     @CurrentUser() u: User,
     @Param('projectId', ParseUUIDPipe) p: string,
     @Body() b: ChatDto,
-    @Res({ passthrough: true }) response: Response,
   ) {
     const requestId = b.requestId ?? randomUUID();
-    const onClose = () => {
-      if (!response.writableEnded)
-        void this.history.discard(u, p, requestId, 'CANCELED', false).catch(() => undefined);
-    };
-    response.on('close', onClose);
-    response.once('finish', () => response.off('close', onClose));
     return this.assistant.chat(u, p, b.message, b.language, b.sessionId, requestId);
   }
   @Post('actions/:actionId/confirm') confirm(

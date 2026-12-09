@@ -13,6 +13,27 @@ const valid = {
 };
 
 describe('validateEnv', () => {
+  it('budgets shared and worker pools conservatively by default', () => {
+    const env = validateEnv(valid);
+    expect(env.DATABASE_POOL_MAX).toBe(3);
+    expect(env.SYNC_WORKER_CONCURRENCY).toBe(1);
+    expect(
+      validateEnv({ ...valid, DATABASE_POOL_MAX: '2', SYNC_WORKER_CONCURRENCY: '2' }),
+    ).toMatchObject({ DATABASE_POOL_MAX: 2, SYNC_WORKER_CONCURRENCY: 2 });
+  });
+  it.each(['0', '-1', '1.5', 'NaN', 'Infinity', '11'])(
+    'rejects invalid DATABASE_POOL_MAX=%s',
+    (value) => {
+      expect(() => validateEnv({ ...valid, DATABASE_POOL_MAX: value })).toThrow(
+        'DATABASE_POOL_MAX',
+      );
+    },
+  );
+  it.each(['0', '-1', '1.5', 'NaN', '6'])('rejects invalid SYNC_WORKER_CONCURRENCY=%s', (value) => {
+    expect(() => validateEnv({ ...valid, SYNC_WORKER_CONCURRENCY: value })).toThrow(
+      'SYNC_WORKER_CONCURRENCY',
+    );
+  });
   it('keeps and trims attachment storage variables from .env', () => {
     const env = validateEnv({
       ...valid,

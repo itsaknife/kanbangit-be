@@ -1,4 +1,8 @@
 import type { Env } from './types/env.types.js';
+import {
+  DEFAULT_DATABASE_POOL_MAX,
+  DEFAULT_SYNC_WORKER_CONCURRENCY,
+} from '../common/constants/database-pool.constants.js';
 
 function required(raw: Record<string, unknown>, key: string): string {
   const value = raw[key];
@@ -19,7 +23,19 @@ function toNumber(key: string, value: string): number {
   return parsed;
 }
 
-/** Kiểm tra biến môi trường ngay khi khởi động để lỗi cấu hình hiện ra sớm và rõ ràng. */
+function poolLimit(
+  raw: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  maximum: number,
+): number {
+  const value = Number(optional(raw, key, String(fallback)));
+  if (!Number.isInteger(value) || value < 1 || value > maximum)
+    throw new Error(`${key} phải là số nguyên từ 1 đến ${maximum}.`);
+  return value;
+}
+
+/** Kiểm tra cấu hình ngay khi khởi động, không chờ lỗi lúc xử lý request. */
 export function validateEnv(raw: Record<string, unknown>): Env {
   const jwtSecret = required(raw, 'JWT_SECRET');
   if (jwtSecret.length < 16) throw new Error('JWT_SECRET cần ít nhất 16 ký tự.');
@@ -39,6 +55,13 @@ export function validateEnv(raw: Record<string, unknown>): Env {
     WEBHOOK_URL: required(raw, 'WEBHOOK_URL'),
     DATABASE_URL: required(raw, 'DATABASE_URL'),
     DATABASE_SSL: optional(raw, 'DATABASE_SSL', 'true') !== 'false',
+    DATABASE_POOL_MAX: poolLimit(raw, 'DATABASE_POOL_MAX', DEFAULT_DATABASE_POOL_MAX, 10),
+    SYNC_WORKER_CONCURRENCY: poolLimit(
+      raw,
+      'SYNC_WORKER_CONCURRENCY',
+      DEFAULT_SYNC_WORKER_CONCURRENCY,
+      5,
+    ),
     SYNC_WORKER_ENABLED:
       optional(raw, 'SYNC_WORKER_ENABLED', raw.NODE_ENV === 'test' ? 'false' : 'true') !== 'false',
     NOTIFICATION_WORKER_ENABLED:

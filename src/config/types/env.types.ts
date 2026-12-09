@@ -10,6 +10,8 @@ export interface Env {
   DATABASE_URL: string;
   /** Bật SSL khi nối database (Supabase cần bật, Postgres cài trên máy thì tắt). */
   DATABASE_SSL: boolean;
+  DATABASE_POOL_MAX: number;
+  SYNC_WORKER_CONCURRENCY: number;
   SYNC_WORKER_ENABLED: boolean;
   NOTIFICATION_WORKER_ENABLED: boolean;
   GMAIL_CLIENT_ID?: string;

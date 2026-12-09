@@ -22,7 +22,7 @@ function fixture() {
   };
   const db = {
     tracker: { findFirst: vi.fn(async () => ({ name: 'Task' })) },
-    $executeRaw: vi.fn(async () => 1),
+    $executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
     $queryRaw: vi.fn(async () => [] as unknown[]),
   };
   const service = new AssistantService(
@@ -154,8 +154,117 @@ describe('Assistant write preview', () => {
     expect(r.action?.preview).toEqual([
       { field: 'title', value: 'New task' },
       { field: 'trackerId', value: 'Task' },
+      { field: 'status', value: 'todo' },
+      { field: 'priority', value: 'normal' },
     ]);
     expect(f.issues.create).not.toHaveBeenCalled();
+  });
+  it.each([
+    {
+      title: '  Login  ',
+      status: undefined,
+      priority: undefined,
+      expectedStatus: 'todo',
+      expectedPriority: 'normal',
+    },
+    {
+      title: '  Login  ',
+      status: 'in_progress',
+      priority: 'urgent',
+      expectedStatus: 'in_progress',
+      expectedPriority: 'urgent',
+    },
+  ])(
+    'persists and executes exactly the normalized create preview: $expectedPriority',
+    async ({ title, status, priority, expectedStatus, expectedPriority }) => {
+      const f = fixture();
+      f.gemini.assistant.mockResolvedValueOnce({
+        text: '',
+        calls: [
+          {
+            name: 'create_issue',
+            args: {
+              title,
+              trackerId: 'd8a52927-6098-48dd-9173-6d3858a6cf65',
+              ...(status && { status }),
+              ...(priority && { priority }),
+            },
+          },
+        ],
+      });
+      const result = await f.service.chat(user as never, 'p', 'create login issue', 'en');
+      const payload = result.action!.payload;
+      expect(payload).toMatchObject({
+        title: 'Login',
+        status: expectedStatus,
+        priority: expectedPriority,
+      });
+      expect(result.action!.preview).toEqual(
+        expect.arrayContaining([
+          { field: 'title', value: 'Login' },
+          { field: 'status', value: expectedStatus },
+          { field: 'priority', value: expectedPriority },
+        ]),
+      );
+      const insertArgs = f.db.$executeRaw.mock.calls.find((call) =>
+        (call[0] as unknown as TemplateStringsArray)
+          .join('')
+          .includes('INSERT INTO "AssistantAction"'),
+      ) as unknown as unknown[];
+      expect(JSON.parse(insertArgs[5] as string)).toEqual(payload);
+      f.db.$queryRaw.mockResolvedValueOnce([
+        {
+          state: 'PENDING',
+          tool: 'create_issue',
+          payload,
+          expiresAt: new Date(Date.now() + 60000),
+        },
+      ]);
+      await f.service.confirm(user as never, 'p', result.action!.id);
+      expect(f.issues.create).toHaveBeenCalledWith(user, 'p', expect.objectContaining(payload));
+    },
+  );
+  it('does not inject create defaults into an update action', async () => {
+    const f = fixture();
+    f.gemini.generateJson.mockResolvedValueOnce({ intent: 'UPDATE' });
+    Object.assign(f.issues, {
+      get: vi.fn(async () => ({
+        title: 'Old title',
+        status: 'done',
+        priority: 'high',
+        updatedAt: '2026-12-09T00:00:00Z',
+      })),
+    });
+    f.gemini.assistant.mockResolvedValueOnce({
+      text: '',
+      calls: [{ name: 'update_issue', args: { issueId: 'i', title: 'New title' } }],
+    });
+    const result = await f.service.chat(user as never, 'p', 'rename issue', 'en');
+    expect(result.action?.payload.status).toBeUndefined();
+    expect(result.action?.payload.priority).toBeUndefined();
+    expect(
+      result.action?.preview?.some((row) => row.field === 'priority' || row.field === 'status'),
+    ).toBe(false);
+  });
+  it('rejects a whitespace-only create title before saving an action', async () => {
+    const f = fixture();
+    f.gemini.assistant.mockResolvedValueOnce({
+      text: '',
+      calls: [
+        {
+          name: 'create_issue',
+          args: { title: '   ', trackerId: 'd8a52927-6098-48dd-9173-6d3858a6cf65' },
+        },
+      ],
+    });
+    await expect(f.service.chat(user as never, 'p', 'create issue', 'en')).rejects.toThrow();
+    expect(
+      f.db.$executeRaw.mock.calls.some((call) =>
+        (call[0] as unknown as TemplateStringsArray)
+          .join('')
+          .includes('INSERT INTO "AssistantAction"'),
+      ),
+    ).toBe(false);
   });
   it('rejects unknown provider tools', async () => {
     const f = fixture();

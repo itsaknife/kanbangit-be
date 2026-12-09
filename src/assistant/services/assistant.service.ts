@@ -30,6 +30,7 @@ import { DashboardService } from '../../dashboard/services/dashboard.service.js'
 import type { User } from '../../generated/prisma/client.js';
 
 import { CreateIssueDto } from '../../issues/dto/create-issue.dto.js';
+import { normalizeCreateIssue } from '../../issues/utils/normalize-create-issue.js';
 
 import { IssueListQuery } from '../../issues/dto/issue-list.dto.js';
 
@@ -104,6 +105,9 @@ export class AssistantService {
       throw new BadRequestException('Invalid tool arguments');
     }
 
+    for (const [field, entry] of Object.entries(value)) {
+      if (entry === undefined) Reflect.deleteProperty(value, field);
+    }
     return value;
   }
 
@@ -327,7 +331,13 @@ export class AssistantService {
           Object.assign(payload, validatedData, { issueId });
           payload._expectedUpdatedAt = (before as { updatedAt: string }).updatedAt;
         } else {
-          await this.validateDto(CreateIssueDto, payload);
+          const normalized = normalizeCreateIssue(await this.validateDto(CreateIssueDto, payload));
+          Object.assign(
+            payload,
+            Object.fromEntries(
+              Object.entries(normalized).filter(([, value]) => value !== undefined),
+            ),
+          );
         }
 
         const actionId = randomUUID();

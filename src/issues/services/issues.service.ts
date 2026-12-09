@@ -31,6 +31,7 @@ import { PrismaService } from '../../prisma/services/prisma.service.js';
 import { RealtimeGateway } from '../../realtime/gateways/realtime.gateway.js';
 
 import type { CreateIssueDto } from '../dto/create-issue.dto.js';
+import { normalizeCreateIssue } from '../utils/normalize-create-issue.js';
 
 import type { UpdateIssueDto } from '../dto/update-issue.dto.js';
 
@@ -179,6 +180,8 @@ export class IssuesService {
   }
 
   async create(user: User, repoId: string, dto: CreateIssueDto): Promise<IssueDto> {
+    const normalized = normalizeCreateIssue(dto);
+    dto = normalized;
     const issue = await this.transaction(user, repoId, async (tx, memberId) => {
       const id = randomUUID();
       const planning = this.planning(dto);
@@ -194,16 +197,15 @@ export class IssuesService {
       validateHierarchy(nodes, id, dto.parentId ?? null);
       const assignee = await this.assignee(tx, repoId, dto.assigneeId, dto.assignees);
       await this.validateTeam(tx, repoId, dto.teamId);
-      const title = dto.title.trim();
-      if (!title) throw new BadRequestException('Tiêu đề bắt buộc');
-      const status = dto.status ?? IssueStatus.todo;
+      const title = dto.title;
+      const status = normalized.status;
       const created = await tx.issue.create({
         data: {
           id,
           repoId,
           ...(await allocateIssueCode(tx, repoId, dto.trackerId)),
           title,
-          priority: dto.priority ?? 'normal',
+          priority: normalized.priority,
           body: dto.body ?? null,
           status,
           state: githubStateForStatus(status),

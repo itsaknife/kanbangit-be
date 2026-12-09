@@ -1,11 +1,10 @@
-import {
-  type CanActivate,
-  type ExecutionContext,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
-import { SessionService } from '../../auth/session.service.js';
-import { type AuthenticatedRequest, SESSION_COOKIE } from '../types/request.js';
+import type { CanActivate, ExecutionContext } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+
+import { SessionService } from '../../auth/services/session.service.js';
+
+import type { AuthenticatedRequest } from '../types/request.js';
+import { SESSION_COOKIE } from '../constants/request.constants.js';
 
 /** Chỉ cho người đã đăng nhập đi qua. Người dùng được gắn vào `request.user`. */
 @Injectable()

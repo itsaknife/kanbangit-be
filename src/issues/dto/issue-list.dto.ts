@@ -1,4 +1,5 @@
 import { Type } from 'class-transformer';
+
 import {
   IsEnum,
   IsIn,
@@ -10,6 +11,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+
 import { IssueStatus, IssuePriority } from '../../generated/prisma/client.js';
 
 export class IssueListQuery {

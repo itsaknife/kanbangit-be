@@ -1,4 +1,5 @@
 import { IsIn, IsOptional, Matches } from 'class-validator';
+
 export class DashboardQuery {
   @IsOptional() @IsIn(['all', 'week', 'month', 'custom']) period?: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) from?: string;

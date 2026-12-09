@@ -7,7 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AppModule } from '../dist/app.module.js';
-import { PrismaService } from '../dist/prisma/prisma.service.js';
+import { PrismaService } from '../dist/prisma/services/prisma.service.js';
 import { ConfigService } from '@nestjs/config';
 const app = await NestFactory.create(AppModule, { logger: false });
 try {

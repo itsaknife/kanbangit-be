@@ -1,6 +1,5 @@
+import { ALGORITHM } from '../constants/crypto.constants.js';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-
-const ALGORITHM = 'aes-256-gcm';
 
 /** Mã hóa chuỗi bằng AES-256-GCM. Kết quả dạng "iv:tag:dữ liệu" (base64). */
 export function encrypt(plainText: string, keyHex: string): string {

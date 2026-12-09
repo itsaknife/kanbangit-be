@@ -1,13 +1,9 @@
+import type { StatusSnapshot } from '../types/issue-status.types.js';
 import { IssueState, IssueStatus } from '../../generated/prisma/client.js';
 
 /** GitHub state initializes imported issues; labels never determine local progress. */
 export function deriveStatus(state: IssueState, _labels: string[]): IssueStatus {
   return state === IssueState.closed ? IssueStatus.closed : IssueStatus.todo;
-}
-
-export interface StatusSnapshot {
-  status: IssueStatus;
-  statusHistory: { fromStatus: IssueStatus | null; toStatus: IssueStatus; createdAt: Date }[];
 }
 
 /** History must be ordered by createdAt, id. Missing legacy history remains unknown. */

@@ -284,10 +284,53 @@ export class RepositoriesService {
     return this.members.sync(user, connected);
   }
   async transferOwner(user: User, repoId: string, memberId: string, confirmation: string) {
+    // A GitHub Project's outbound worker uses connectedById as its GitHub credential owner.
+    // Validate that the successor can actually keep syncing before switching that pointer.
+    const { connected } = await this.access.requireConnectedOwner(user, repoId);
+    let githubRepositoryToValidate: Pick<Repository, 'owner' | 'name' | 'githubId'> | null = null;
+    if (connected.providerType === 'GITHUB' && connected.githubSyncEnabled) {
+      const target = await this.prisma.repositoryMember.findFirst({
+        where: {
+          id: memberId,
+          repositoryId: repoId,
+          role: 'MEMBER',
+          isActive: true,
+          userId: { not: user.id },
+        },
+        include: { user: true },
+      });
+      if (!target?.user || isDeletedAccount(target.user))
+        throw new BadRequestException('Owner mới phải là Member đang hoạt động có tài khoản KanbanGit');
+      if (!connected.owner || connected.githubId === null)
+        throw new BadRequestException('Project GitHub thiếu thông tin repository để xác minh quyền');
+      try {
+        await this.github.requireWrite(target.user, connected.owner, connected.name);
+      } catch (error) {
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403)
+          throw new ForbiddenException(
+            'Owner mới cần liên kết GitHub bằng tài khoản có quyền Write trên repository trước khi chuyển quyền',
+          );
+        throw error;
+      }
+      githubRepositoryToValidate = {
+        owner: connected.owner,
+        name: connected.name,
+        githubId: connected.githubId,
+      };
+    }
+
     await this.access.ownerTransaction(user, repoId, async (tx) => {
       const project = await tx.repository.findUniqueOrThrow({ where: { id: repoId } });
       if (confirmation !== (project.displayName ?? project.fullName))
         throw new BadRequestException('Tên xác nhận không khớp với Project');
+      if (
+        githubRepositoryToValidate &&
+        (project.owner !== githubRepositoryToValidate.owner ||
+          project.name !== githubRepositoryToValidate.name ||
+          project.githubId !== githubRepositoryToValidate.githubId)
+      )
+        throw new BadRequestException('Repository GitHub vừa thay đổi; hãy tải lại và thử chuyển quyền lần nữa');
       const target = await tx.repositoryMember.findFirst({
         where: {
           id: memberId,

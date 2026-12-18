@@ -203,7 +203,11 @@ function fixture(role: 'OWNER' | 'MEMBER' = 'OWNER') {
     },
     worklog: {
       findMany: vi.fn(async () => [
-        { startAt: new Date('2026-11-23T16:30:00Z'), endAt: new Date('2026-11-23T17:30:00Z') },
+        {
+          memberId: 'me',
+          startAt: new Date('2026-11-23T16:30:00Z'),
+          endAt: new Date('2026-11-23T17:30:00Z'),
+        },
       ]),
     },
     repositoryMember: {
@@ -226,6 +230,51 @@ function fixture(role: 'OWNER' | 'MEMBER' = 'OWNER') {
 }
 
 describe('M8 Dashboard authorization and data scope', () => {
+  it('returns Logged Time by every project member, including members with zero minutes', async () => {
+    const f = fixture();
+    const result = await f.service.getLoggedTimeByMember({} as User, 'project');
+    expect(result.members).toEqual([
+      { id: 'me', name: 'Owner', isActive: true, totalMinutes: 60 },
+      { id: 'other', name: 'Member', isActive: true, totalMinutes: 0 },
+      { id: 'zero', name: 'Zero', isActive: false, totalMinutes: 0 },
+    ]);
+    expect(f.tx.worklog.findMany).toHaveBeenCalledWith({
+      where: { issue: { repoId: 'project' } },
+      select: { memberId: true, startAt: true, endAt: true },
+    });
+  });
+  it('uses the shared Vietnam time range and clips multi-day worklogs to custom dates', async () => {
+    const f = fixture();
+    f.tx.worklog.findMany.mockResolvedValueOnce([
+      {
+        memberId: 'me',
+        startAt: new Date('2026-11-23T15:00:00Z'),
+        endAt: new Date('2026-11-24T03:00:00Z'),
+      },
+    ]);
+    const result = await f.service.getLoggedTimeByMember({} as User, 'project', {
+      period: 'custom',
+      from: '2026-11-24',
+      to: '2026-11-24',
+    });
+    expect(result.members[0].totalMinutes).toBe(600);
+    expect(f.tx.worklog.findMany).toHaveBeenCalledWith({
+      where: {
+        issue: { repoId: 'project' },
+        endAt: { gt: new Date('2026-11-23T17:00:00.000Z') },
+        startAt: { lt: new Date('2026-11-24T17:00:00.000Z') },
+      },
+      select: { memberId: true, startAt: true, endAt: true },
+    });
+  });
+  it('does not expose all members Logged Time to a Member', async () => {
+    const f = fixture('MEMBER');
+    await expect(f.service.getLoggedTimeByMember({} as User, 'project')).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(f.tx.worklog.findMany).not.toHaveBeenCalled();
+    expect(f.tx.repositoryMember.findMany).not.toHaveBeenCalled();
+  });
   it('progress API applies the documented period/from/to filter to progress rather than time alone', async () => {
     const f = fixture();
     const controller = new DashboardController(f.service);
@@ -376,12 +425,15 @@ describe('M8 Dashboard HTTP', () => {
     await app.close();
   });
   const url = '/projects/10000000-0000-4000-8000-000000000001/dashboard';
-  it.each(['owner', 'workload', 'trackers'])('prevents Member access to %s', async (endpoint) => {
-    await request(app.getHttpServer())
-      .get(`${url}/${endpoint}`)
-      .set('Authorization', 'test')
-      .expect(403);
-  });
+  it.each(['owner', 'workload', 'trackers', 'logged-time-by-member'])(
+    'prevents Member access to %s',
+    async (endpoint) => {
+      await request(app.getHttpServer())
+        .get(`${url}/${endpoint}`)
+        .set('Authorization', 'test')
+        .expect(403);
+    },
+  );
   it('allows Members to read only aggregate Project progress through canonical and alias endpoints', async () => {
     for (const base of [url, url.replace('/projects/', '/repositories/')]) {
       const result = await request(app.getHttpServer())

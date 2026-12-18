@@ -7,11 +7,20 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  IsInt,
+  Min,
+  Max,
 } from 'class-validator';
 
 import { PlanningDto } from './planning.dto.js';
 
 export class UpdateIssueDto extends PlanningDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  progress?: number;
+
   @ValidateIf((_object, value) => value !== undefined)
   @IsUUID()
   trackerId?: string;

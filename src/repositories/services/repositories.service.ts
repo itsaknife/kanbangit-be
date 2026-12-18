@@ -172,6 +172,7 @@ export class RepositoriesService {
       isConnected: connected.importCompleted,
       openIssuesCount,
       canManage: member.role === 'OWNER',
+      currentMemberId: member.id,
       canDeleteIssues: member.role === 'OWNER' || member.canDeleteIssues,
     };
   }
@@ -300,9 +301,13 @@ export class RepositoriesService {
         include: { user: true },
       });
       if (!target?.user || isDeletedAccount(target.user))
-        throw new BadRequestException('Owner mới phải là Member đang hoạt động có tài khoản KanbanGit');
+        throw new BadRequestException(
+          'Owner mới phải là Member đang hoạt động có tài khoản KanbanGit',
+        );
       if (!connected.owner || connected.githubId === null)
-        throw new BadRequestException('Project GitHub thiếu thông tin repository để xác minh quyền');
+        throw new BadRequestException(
+          'Project GitHub thiếu thông tin repository để xác minh quyền',
+        );
       try {
         await this.github.requireWrite(target.user, connected.owner, connected.name);
       } catch (error) {
@@ -330,7 +335,9 @@ export class RepositoriesService {
           project.name !== githubRepositoryToValidate.name ||
           project.githubId !== githubRepositoryToValidate.githubId)
       )
-        throw new BadRequestException('Repository GitHub vừa thay đổi; hãy tải lại và thử chuyển quyền lần nữa');
+        throw new BadRequestException(
+          'Repository GitHub vừa thay đổi; hãy tải lại và thử chuyển quyền lần nữa',
+        );
       const target = await tx.repositoryMember.findFirst({
         where: {
           id: memberId,

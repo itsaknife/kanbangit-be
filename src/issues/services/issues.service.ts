@@ -42,6 +42,8 @@ import {
   estimateTotals,
   githubStateForStatus,
   statusFromGithub,
+  canUpdateIssueProgress,
+  progressAfterStatusChange,
   validateHierarchy,
   validatePlanning,
 } from '../utils/issue.rules.js';
@@ -244,6 +246,13 @@ export class IssuesService {
   ): Promise<IssueDto> {
     const issue = await this.transaction(user, repoId, async (tx, memberId) => {
       const existing = await this.find(tx, repoId, id);
+      if (dto.progress !== undefined) {
+        const member = await tx.repositoryMember.findUniqueOrThrow({ where: { id: memberId } });
+        if (!canUpdateIssueProgress(member.role, member.id, existing.assigneeId))
+          throw new ForbiddenException(
+            'Only the project owner or issue assignee can update progress.',
+          );
+      }
       await this.validateTeam(tx, repoId, dto.teamId);
       if (dto.title !== undefined && (dto.title === null || !dto.title.trim()))
         throw new BadRequestException('Tiêu đề bắt buộc');
@@ -307,6 +316,11 @@ export class IssuesService {
           }),
           ...(dto.trackerId && { trackerId: dto.trackerId }),
           ...(dto.priority !== undefined && { priority: dto.priority }),
+          progress: progressAfterStatusChange(
+            existing.status,
+            status,
+            dto.progress ?? existing.progress,
+          ),
           ...(dto.parentId !== undefined && { parentId: dto.parentId }),
           ...(dto.teamId !== undefined && { teamId: dto.teamId }),
           status,
@@ -369,6 +383,7 @@ export class IssuesService {
           data: {
             status: 'closed',
             state: 'closed',
+            progress: progressAfterStatusChange(target.status, 'closed', target.progress),
             closedAt: target.closedAt ?? new Date(),
             syncStatus: target.state !== 'closed' ? 'PENDING_SYNC' : target.syncStatus,
           },
@@ -493,6 +508,7 @@ export class IssuesService {
             data: {
               ...fields,
               status,
+              progress: progressAfterStatusChange(existing.status, status, existing.progress),
               assigneeId: assigned?.id ?? null,
               assignees: fields.assignees.slice(0, 1),
               lastSyncedAt: new Date(),

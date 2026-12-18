@@ -10,6 +10,7 @@ export interface IssueDto {
   state: 'open' | 'closed';
   status: IssueStatus;
   priority: IssuePriority;
+  progress: number;
   labels: Array<{ name: string; color: string }>;
   assignees: Array<{ login: string; avatarUrl: string }>;
   assigneeId: string | null;

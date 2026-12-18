@@ -23,6 +23,7 @@ import { RealtimeGateway } from '../gateways/realtime.gateway.js';
 
 const issue: IssueDto = {
   priority: 'normal',
+  progress: 0,
   teamId: null,
   id: 'issue-uuid',
   trackerId: 'tracker-uuid',

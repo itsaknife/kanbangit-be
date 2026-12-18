@@ -253,6 +253,7 @@ model Issue {
   tracker      Tracker @relation(fields: [trackerId, repoId], references: [id, repositoryId], onDelete: Restrict)
   title        String
   priority     IssuePriority @default(normal)
+  progress     Int @default(0)
   body         String?
   state        IssueState
   status       IssueStatus

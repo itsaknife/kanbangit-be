@@ -52,6 +52,7 @@ const user: User = {
 
 const issue: Issue = {
   priority: 'normal',
+  progress: 0,
   id: issueId,
   legacyId: null,
   githubId: null,

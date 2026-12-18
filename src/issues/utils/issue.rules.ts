@@ -130,6 +130,24 @@ export function githubStateForStatus(status: string): 'open' | 'closed' {
   return status === 'closed' || status === 'canceled' ? 'closed' : 'open';
 }
 
+const completedStatuses = new Set(['done', 'verified', 'closed']);
+
+export function progressAfterStatusChange(
+  previousStatus: string,
+  nextStatus: string,
+  currentProgress: number,
+): number {
+  return previousStatus !== nextStatus && completedStatuses.has(nextStatus) ? 100 : currentProgress;
+}
+
+export function canUpdateIssueProgress(
+  role: string,
+  memberId: string,
+  assigneeId: string | null,
+): boolean {
+  return role === 'OWNER' || (assigneeId !== null && assigneeId === memberId);
+}
+
 export function statusFromGithub(
   previousStatus: string | undefined,
   previousGithubState: 'open' | 'closed' | null,

@@ -73,6 +73,13 @@ export class DashboardController {
   ) {
     return (await this.dashboard.getStats(user, id, query)).time;
   }
+  @Get('logged-time-by-member') loggedTimeByMember(
+    @CurrentUser() user: User,
+    @Param('repoId', ParseUUIDPipe) id: string,
+    @Query() query: DashboardQuery,
+  ) {
+    return this.dashboard.getLoggedTimeByMember(user, id, query);
+  }
   @Get('deadlines') async deadlines(
     @CurrentUser() user: User,
     @Param('repoId', ParseUUIDPipe) id: string,

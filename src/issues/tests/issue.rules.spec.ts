@@ -1,11 +1,15 @@
 import { BadRequestException } from '@nestjs/common';
 
 import { describe, expect, it } from 'vitest';
+import { validate } from 'class-validator';
+import { UpdateIssueDto } from '../dto/update-issue.dto.js';
 
 import {
   descendantIds,
   estimateTotals,
+  canUpdateIssueProgress,
   githubStateForStatus,
+  progressAfterStatusChange,
   statusFromGithub,
   validateHierarchy,
   validatePlanning,
@@ -248,6 +252,46 @@ describe('githubStateForStatus', () => {
     expect(githubStateForStatus(status)).toBe(
       status === 'closed' || status === 'canceled' ? 'closed' : 'open',
     );
+  });
+});
+
+describe('issue progress rules', () => {
+  it('validates progress as an integer from 0 through 100, including zero', async () => {
+    for (const progress of [0, 100]) {
+      const dto = Object.assign(new UpdateIssueDto(), { progress });
+      expect(await validate(dto)).toHaveLength(0);
+    }
+
+    for (const progress of [-1, 101, 12.5, null]) {
+      const dto = Object.assign(new UpdateIssueDto(), { progress });
+      expect(await validate(dto)).not.toHaveLength(0);
+    }
+  });
+
+  it('keeps zero until a completed status transition', () => {
+    expect(progressAfterStatusChange('todo', 'in_progress', 0)).toBe(0);
+    expect(progressAfterStatusChange('in_progress', 'done', 0)).toBe(100);
+  });
+
+  it.each(['done', 'verified', 'closed'])(
+    'sets progress to 100 when status changes to %s',
+    (status) => expect(progressAfterStatusChange('in_progress', status, 37)).toBe(100),
+  );
+
+  it.each(['todo', 'in_progress', 'reopen', 'rejected', 'paused', 'canceled'])(
+    'preserves progress when status changes to %s',
+    (status) => expect(progressAfterStatusChange('in_progress', status, 37)).toBe(37),
+  );
+
+  it('preserves progress when a completed status is sent without a transition', () => {
+    expect(progressAfterStatusChange('done', 'done', 37)).toBe(37);
+  });
+
+  it('allows only Owner or the assigned member to change progress', () => {
+    expect(canUpdateIssueProgress('OWNER', 'owner', null)).toBe(true);
+    expect(canUpdateIssueProgress('MEMBER', 'assignee', 'assignee')).toBe(true);
+    expect(canUpdateIssueProgress('MEMBER', 'other', 'assignee')).toBe(false);
+    expect(canUpdateIssueProgress('MEMBER', 'member', null)).toBe(false);
   });
 });
 

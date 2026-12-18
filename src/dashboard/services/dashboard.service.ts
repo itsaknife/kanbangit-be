@@ -156,4 +156,59 @@ export class DashboardService {
       { isolationLevel: 'RepeatableRead' },
     );
   }
+
+  async getLoggedTimeByMember(user: User, repoId: string, query: DashboardQuery = {}) {
+    const { member } = await this.access.requireMember(user, repoId);
+    if (member.role !== 'OWNER')
+      throw new ForbiddenException('Chỉ Owner được xem Logged Time của toàn bộ Member');
+
+    const range = timeRange(query.period ?? 'all', query.from, query.to);
+    return this.prisma.$transaction(
+      async (tx) => {
+        const [members, worklogs] = await Promise.all([
+          tx.repositoryMember.findMany({
+            where: { repositoryId: repoId },
+            select: {
+              id: true,
+              login: true,
+              isActive: true,
+              user: { select: { displayName: true, name: true } },
+            },
+          }),
+          tx.worklog.findMany({
+            where: {
+              // Match Time: historical worklogs remain visible after issue deletion.
+              issue: { repoId },
+              ...(range.from ? { endAt: { gt: range.from } } : {}),
+              ...(range.to ? { startAt: { lt: range.to } } : {}),
+            },
+            select: { memberId: true, startAt: true, endAt: true },
+          }),
+        ]);
+
+        const totals = new Map<string, number>();
+        for (const worklog of worklogs) {
+          const minutes = allocateDays(worklog.startAt, worklog.endAt, range.from, range.to).reduce(
+            (sum, day) => sum + day.durationMinutes,
+            0,
+          );
+          totals.set(worklog.memberId, (totals.get(worklog.memberId) ?? 0) + minutes);
+        }
+
+        return {
+          timezone: 'Asia/Ho_Chi_Minh',
+          range: { from: range.from ?? null, to: range.to ?? null },
+          members: members
+            .map((row) => ({
+              id: row.id,
+              name: row.user?.displayName || row.user?.name || row.login,
+              isActive: row.isActive,
+              totalMinutes: totals.get(row.id) ?? 0,
+            }))
+            .sort((a, b) => b.totalMinutes - a.totalMinutes || a.name.localeCompare(b.name)),
+        };
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
 }

@@ -16,6 +16,8 @@ import { IssueStatus, IssuePriority } from '../../generated/prisma/client.js';
 
 export class IssueListQuery {
   @IsOptional() @IsString() @MaxLength(200) search?: string;
+  @IsOptional() @IsString() @MaxLength(100) issueCode?: string;
+  @IsOptional() @IsString() @MaxLength(200) title?: string;
   @IsOptional() @IsEnum(IssueStatus) status?: IssueStatus;
   @IsOptional() @IsEnum(IssuePriority) priority?: IssuePriority;
   @IsOptional() @IsUUID() trackerId?: string;

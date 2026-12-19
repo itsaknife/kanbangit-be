@@ -12,7 +12,10 @@ export function translateGithubError(error: RequestError): { status: number; mes
 
   switch (error.status) {
     case 401:
-      return { status: 401, message: 'Phiên GitHub đã hết hạn hoặc bị thu hồi, hãy đăng nhập lại' };
+      return {
+        status: 409,
+        message: 'Phiên GitHub đã hết hạn hoặc bị thu hồi, hãy kết nối lại GitHub',
+      };
     case 429:
       return { status: 429, message: 'Đã vượt giới hạn gọi GitHub, hãy thử lại sau ít phút' };
     case 403:
@@ -48,6 +51,10 @@ export class GithubExceptionFilter implements ExceptionFilter {
       .switchToHttp()
       .getResponse<Response>()
       .status(status)
-      .json({ statusCode: status, message });
+      .json({
+        statusCode: status,
+        message,
+        ...(error.status === 401 ? { code: 'GITHUB_REAUTH_REQUIRED' } : {}),
+      });
   }
 }

@@ -297,7 +297,8 @@ describe('ứng dụng', () => {
       const res = await request(app.getHttpServer()).get('/auth/github');
       expect(res.status).toBe(302);
       expect(res.headers.location).toContain('https://github.com/login/oauth/authorize');
-      expect(res.headers.location).toContain('scope=repo+read%3Auser');
+      expect(res.headers.location).toContain('offline_access');
+      expect(res.headers.location).toContain('repo+read%3Auser');
       expect(res.headers['set-cookie']?.[0]).toContain('oauth_GITHUB=');
     });
 
@@ -388,13 +389,14 @@ describe('ứng dụng', () => {
         response: { status, url: '', headers: {}, data: { message } },
       });
 
-    it('token GitHub hết hạn thì trả 401 với thông báo dễ hiểu (không phải 500)', async () => {
+    it('token GitHub hết hạn thì yêu cầu kết nối lại mà không làm hết hạn session KanbanGit', async () => {
       github.listRepos.mockRejectedValueOnce(githubError(401, 'Bad credentials'));
       const res = await request(app.getHttpServer())
         .get('/repositories/available')
         .set('Cookie', cookie);
-      expect(res.status).toBe(401);
-      expect(res.body.message).toContain('đăng nhập lại');
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('GITHUB_REAUTH_REQUIRED');
+      expect(res.body.message).toContain('kết nối lại GitHub');
     });
 
     it('hết giới hạn gọi GitHub thì trả 429', async () => {

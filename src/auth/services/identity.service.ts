@@ -33,7 +33,7 @@ export class IdentityService {
     const params = new URLSearchParams({
       client_id: id,
       redirect_uri: `${this.config.get('API_URL', { infer: true })}/auth/${provider.toLowerCase()}/callback`,
-      scope: google ? 'openid email profile' : 'repo read:user user:email',
+      scope: google ? 'openid email profile' : 'repo read:user user:email offline_access',
       state,
       response_type: 'code',
       prompt: google ? 'select_account' : 'select_account',
@@ -67,7 +67,12 @@ export class IdentityService {
         }),
       },
     );
-    const token = (await response.json()) as { access_token?: string };
+    const token = (await response.json()) as {
+      access_token?: string;
+      expires_in?: number;
+      refresh_token?: string;
+      refresh_token_expires_in?: number;
+    };
     if (!response.ok || !token.access_token) throw new BadRequestException('OAuth thất bại');
     let account: ProviderAccount;
     if (google) {
@@ -112,6 +117,17 @@ export class IdentityService {
           token.access_token,
           this.config.get('TOKEN_ENCRYPTION_KEY', { infer: true }),
         ),
+        refreshToken: token.refresh_token
+          ? encrypt(token.refresh_token, this.config.get('TOKEN_ENCRYPTION_KEY', { infer: true }))
+          : null,
+        accessTokenExpiresAt:
+          typeof token.expires_in === 'number'
+            ? new Date(Date.now() + token.expires_in * 1000)
+            : null,
+        refreshTokenExpiresAt:
+          typeof token.refresh_token_expires_in === 'number'
+            ? new Date(Date.now() + token.refresh_token_expires_in * 1000)
+            : null,
       };
     }
     return account;
@@ -208,7 +224,7 @@ export class IdentityService {
             provider_providerUserId: { provider: a.provider, providerUserId: a.providerUserId },
           },
           create: { ...fields, userId },
-          update: fields,
+          update: { ...fields, ...(a.provider === 'GITHUB' ? { needsReauth: false } : {}) },
         });
         if (a.provider === 'GITHUB') {
           await tx.user.update({
@@ -265,6 +281,7 @@ export class IdentityService {
         email: true,
         emailVerified: true,
         login: true,
+        needsReauth: true,
       },
     });
   }

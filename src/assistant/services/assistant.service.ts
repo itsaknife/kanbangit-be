@@ -46,6 +46,12 @@ import { PrismaService } from '../../prisma/services/prisma.service.js';
 import { AssistantHistoryService } from './assistant-history.service.js';
 
 import { collectReferences, presentAssistantText } from '../utils/assistant-presentation.js';
+import {
+  formatIssueSearchResults,
+  formatProjectSummary,
+  type AssistantIssueSearchResult,
+  type AssistantProjectSummary,
+} from '../utils/assistant-read-results.js';
 
 import { classifyScope, replyInScope, scopeReply } from '../utils/assistant-scope.js';
 import { RealtimeGateway } from '../../realtime/gateways/realtime.gateway.js';
@@ -299,16 +305,107 @@ export class AssistantService {
 
         // Nhóm tool chỉ đọc dữ liệu (Read-only)
         if (tool === 'search_issues' || tool === 'get_project_summary') {
-          const result =
-            tool === 'search_issues'
-              ? await this.issues.list(user, projectId, {
-                  ...(await this.validateDto(IssueListQuery, args)),
-                  limit: 10,
-                  page: Number(args.page ?? 1),
-                })
-              : await this.summary(user, projectId, args);
+          if (tool === 'search_issues') {
+            const query = await this.validateDto(IssueListQuery, args);
+            if (![query.search, query.issueCode, query.title].some((value) => value?.trim())) {
+              const text =
+                language === 'vi'
+                  ? 'Bạn muốn tìm theo mã Issue hay một phần tiêu đề?'
+                  : 'Would you like to search by an issue code or part of its title?';
+              session.contents = [
+                ...session.contents,
+                { role: 'user', parts: [{ text: message }] },
+                { role: 'model', parts: [{ text }] },
+              ].slice(-8);
+              session.expires = Date.now() + 1_800_000;
+              return { sessionId: id, text };
+            }
+
+            const page = Math.min(query.page ?? 1, 100);
+            const result = await this.issues.list(user, projectId, {
+              ...query,
+              sortBy: query.issueCode ? 'issueCode' : query.title ? 'title' : 'updatedAt',
+              sortOrder: query.issueCode || query.title ? 'asc' : 'desc',
+              limit: 20,
+              page,
+            });
+            const trackers = await this.prisma.tracker.findMany({
+              where: { repositoryId: projectId },
+              select: { id: true, name: true },
+            });
+            const trackerNames = new Map(trackers.map(({ id, name }) => [id, name]));
+            const rows = Array.isArray(result) ? result : result.data;
+            const pagination = Array.isArray(result)
+              ? { page, limit: 20, total: result.length, totalPages: 1 }
+              : result.pagination;
+            const compactResult: AssistantIssueSearchResult = {
+              data: rows.map((issue) => ({
+                id: issue.id,
+                issueCode: issue.issueCode,
+                title: issue.title,
+                body: issue.body?.slice(0, 400) ?? null,
+                status: issue.status,
+                priority: issue.priority,
+                progress: issue.progress,
+                trackerId: issue.trackerId,
+                trackerName: trackerNames.get(issue.trackerId) ?? null,
+                assignees: issue.assignees.map(({ login }) => login),
+                endDate: issue.endDate,
+                estimateMinutes: issue.estimateMinutes,
+              })),
+              pagination,
+            };
+            collectReferences(compactResult, referenceNames);
+            for (const row of compactResult.data) {
+              if (row.trackerName) referenceNames.set(row.trackerId.toLowerCase(), row.trackerName);
+            }
+
+            if (scope.intent === 'SEARCH') {
+              const text = formatIssueSearchResults(compactResult, language);
+              session.contents = [
+                ...session.contents,
+                { role: 'user', parts: [{ text: message }] },
+                { role: 'model', parts: [{ text }] },
+              ].slice(-8);
+              session.expires = Date.now() + 1_800_000;
+              return { sessionId: id, text };
+            }
+
+            const serializedResult = JSON.stringify(compactResult);
+            contents.push(
+              output.content ?? { role: 'model', parts: [{ functionCall: call }] },
+              {
+                role: 'user',
+                parts: [
+                  {
+                    functionResponse: {
+                      name: tool,
+                      id: call.id,
+                      response: {
+                        result: serializedResult.slice(0, 16_000),
+                        truncated: serializedResult.length > 16_000,
+                      },
+                    },
+                  },
+                ],
+              },
+            );
+            continue;
+          }
+
+          const result = await this.summary(user, projectId, args);
 
           collectReferences(result, referenceNames);
+          if (scope.intent === 'SUMMARY') {
+            const text = formatProjectSummary(result.facts, language);
+            session.contents = [
+              ...session.contents,
+              { role: 'user', parts: [{ text: message }] },
+              { role: 'model', parts: [{ text }] },
+            ].slice(-8);
+            session.expires = Date.now() + 1_800_000;
+            return { sessionId: id, text };
+          }
 
           const serializedResult = JSON.stringify(result);
           contents.push(output.content ?? { role: 'model', parts: [{ functionCall: call }] }, {
@@ -482,6 +579,7 @@ export class AssistantService {
     }
 
     const facts = await this.dashboard.getStats(user, projectId);
+    const owner = facts.role === 'OWNER';
     const trackers = await this.prisma.tracker.findMany({
       where: { repositoryId: projectId, isActive: true },
       select: { id: true, name: true },
@@ -491,21 +589,53 @@ export class AssistantService {
       select: { id: true, login: true },
     });
 
-    return {
-      facts: {
-        role: facts.role,
-        progress: {
-          total: facts.progress.total,
-          completed: facts.progress.completed,
-          percentage: facts.progress.percentage,
-        },
-        personalProgress: {
-          total: facts.personalProgress.total,
-          completed: facts.personalProgress.completed,
-          percentage: facts.personalProgress.percentage,
-        },
-        time: { totalMinutes: facts.time.totalMinutes },
+    const summaryFacts: AssistantProjectSummary = {
+      role: facts.role,
+      progress: {
+        total: facts.progress.total,
+        completed: facts.progress.completed,
+        percentage: facts.progress.percentage,
       },
+      personalProgress: {
+        total: facts.personalProgress.total,
+        completed: facts.personalProgress.completed,
+        percentage: facts.personalProgress.percentage,
+      },
+      time: { totalMinutes: facts.time.totalMinutes },
+      statuses: owner ? facts.trackers.statuses : facts.statuses,
+      deadlines: {
+        scope: owner ? 'PROJECT' : 'PERSONAL',
+        upcomingTotal: facts.deadlines.upcoming.length,
+        upcoming: facts.deadlines.upcoming.slice(0, 5).map(({ issueCode, title, endDate }) => ({
+          issueCode,
+          title,
+          endDate,
+        })),
+        overdueTotal: facts.deadlines.overdue.length,
+        overdue: facts.deadlines.overdue.slice(0, 5).map(({ issueCode, title, endDate }) => ({
+          issueCode,
+          title,
+          endDate,
+        })),
+      },
+      ...(owner
+        ? {
+            ownerDetails: {
+              counters: facts.trackers.counters,
+              workload: facts.workload.map(({ name, total }) => ({ name, total })),
+              unassignedTotal: facts.unassigned.total,
+              trackers: facts.trackers.byTracker.map(({ name, count, percentage }) => ({
+                name,
+                count,
+                percentage,
+              })),
+            },
+          }
+        : {}),
+    };
+
+    return {
+      facts: summaryFacts,
       internalReferences: { trackers, members },
     };
   }

@@ -18,10 +18,15 @@ function fixture() {
   };
   const issues = {
     create: vi.fn(async () => ({ id: 'i', issueCode: 'TASK-001' })),
-    list: vi.fn(async () => []),
+    list: vi.fn(async (..._args: unknown[]): Promise<unknown> => []),
   };
+  const dashboard = { getStats: vi.fn(async () => ({}) as never) };
   const db = {
-    tracker: { findFirst: vi.fn(async () => ({ name: 'Task' })) },
+    tracker: {
+      findFirst: vi.fn(async () => ({ name: 'Task' })),
+      findMany: vi.fn(async () => [] as { id: string; name: string }[]),
+    },
+    repositoryMember: { findMany: vi.fn(async () => [] as { id: string; login: string }[]) },
     $executeRaw: vi.fn<(...args: unknown[]) => Promise<number>>(async () => 1),
     $queryRaw: vi.fn(async () => [] as unknown[]),
   };
@@ -29,10 +34,10 @@ function fixture() {
     access as never,
     gemini as never,
     issues as never,
-    {} as never,
+    dashboard as never,
     db as never,
   );
-  return { access, gemini, issues, db, service };
+  return { access, gemini, issues, dashboard, db, service };
 }
 
 describe('Assistant authorization and confirmation', () => {
@@ -81,6 +86,13 @@ describe('Assistant authorization and confirmation', () => {
   it('advertises only five allowed tools, no delete or administration', () => {
     expect(assistantTools.map((t) => t.name)).toHaveLength(5);
     expect(assistantTools.some((t) => t.name?.includes('delete'))).toBe(false);
+    const search = assistantTools.find((tool) => tool.name === 'search_issues');
+    expect(search?.parametersJsonSchema).toMatchObject({
+      properties: {
+        issueCode: { type: 'string' },
+        title: { type: 'string' },
+      },
+    });
   });
   it('rejects chat before contacting provider when membership fails', async () => {
     const f = fixture();
@@ -146,6 +158,125 @@ describe('Assistant authorization and confirmation', () => {
     ]);
     await expect(f.service.confirm(user as never, 'p', 'a')).rejects.toThrow();
     expect(f.issues.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('Assistant read tools', () => {
+  it('searches by title through IssuesService and shows useful issue details without IDs', async () => {
+    const f = fixture();
+    f.gemini.generateJson.mockResolvedValueOnce({ intent: 'SEARCH' });
+    f.gemini.assistant.mockResolvedValueOnce({
+      text: '',
+      calls: [{ name: 'search_issues', args: { title: 'login' } }],
+    });
+    f.issues.list.mockResolvedValueOnce({
+      data: [
+        {
+          id: 'issue-uuid',
+          issueCode: 'TASK-011',
+          title: 'Login flow',
+          body: 'Review the login flow',
+          status: 'in_progress',
+          priority: 'high',
+          progress: 35,
+          trackerId: 'tracker-uuid',
+          assignees: [{ login: 'itsaknife' }],
+          endDate: '2026-12-10',
+          estimateMinutes: 90,
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    });
+    f.db.tracker.findMany.mockResolvedValueOnce([{ id: 'tracker-uuid', name: 'Feature' }]);
+
+    const result = await f.service.chat(user as never, 'p', 'Find login issues', 'en');
+
+    expect(f.issues.list).toHaveBeenCalledWith(
+      user,
+      'p',
+      expect.objectContaining({ title: 'login', sortBy: 'title', limit: 20, page: 1 }),
+    );
+    expect(result.text).toContain('TASK-011 — Login flow');
+    expect(result.text).toContain('Tracker: Feature');
+    expect(result.text).toContain('In progress');
+    expect(result.text).toContain('itsaknife');
+    expect(result.text).toContain('35%');
+    expect(result.text).not.toContain('issue-uuid');
+    expect(result.text).not.toContain('tracker-uuid');
+  });
+
+  it('asks for an issue code or title instead of listing the whole project', async () => {
+    const f = fixture();
+    f.gemini.generateJson.mockResolvedValueOnce({ intent: 'SEARCH' });
+    f.gemini.assistant.mockResolvedValueOnce({
+      text: '',
+      calls: [{ name: 'search_issues', args: {} }],
+    });
+
+    const result = await f.service.chat(user as never, 'p', 'Find an issue', 'en');
+
+    expect(result.text).toContain('issue code or part of its title');
+    expect(f.issues.list).not.toHaveBeenCalled();
+  });
+
+  it('returns detailed project facts while keeping Member results personal', async () => {
+    const f = fixture();
+    f.gemini.generateJson.mockResolvedValueOnce({ intent: 'SUMMARY' });
+    f.gemini.assistant.mockResolvedValueOnce({
+      text: '',
+      calls: [{ name: 'get_project_summary', args: {} }],
+    });
+    f.dashboard.getStats.mockResolvedValueOnce({
+      role: 'MEMBER',
+      progress: { total: 8, completed: 3, percentage: 37.5 },
+      personalProgress: { total: 2, completed: 1, percentage: 50 },
+      time: { totalMinutes: 125 },
+      statuses: [{ status: 'todo', count: 1, percentage: 50 }],
+      deadlines: {
+        upcoming: [{ issueCode: 'TASK-013', title: 'My task', endDate: '2026-12-20' }],
+        overdue: [{ issueCode: 'TASK-014', title: 'Late task', endDate: '2026-12-10' }],
+      },
+    } as never);
+
+    const result = await f.service.chat(user as never, 'p', 'Summarize the project', 'en');
+
+    expect(result.text).toContain('3/8 issues complete');
+    expect(result.text).toContain('To do: 1');
+    expect(result.text).toContain('TASK-014');
+    expect(result.text).toContain('2h 5m');
+    expect(result.text).not.toContain('Member workload');
+    expect(result.text).not.toContain('By tracker');
+    expect(f.gemini.assistant).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes workload and tracker breakdown only for an Owner summary', async () => {
+    const f = fixture();
+    f.gemini.generateJson.mockResolvedValueOnce({ intent: 'SUMMARY' });
+    f.gemini.assistant.mockResolvedValueOnce({
+      text: '',
+      calls: [{ name: 'get_project_summary', args: {} }],
+    });
+    f.dashboard.getStats.mockResolvedValueOnce({
+      role: 'OWNER',
+      progress: { total: 4, completed: 2, percentage: 50 },
+      personalProgress: { total: 1, completed: 1, percentage: 100 },
+      time: { totalMinutes: 45 },
+      trackers: {
+        statuses: [{ status: 'done', count: 2, percentage: 50 }],
+        counters: { total: 4, open: 2, completed: 2, unassigned: 1, canceled: 0 },
+        byTracker: [{ name: 'Feature', count: 4, percentage: 100 }],
+      },
+      workload: [{ name: 'Member One', total: 2 }],
+      unassigned: { total: 1 },
+      deadlines: { upcoming: [], overdue: [] },
+    } as never);
+
+    const result = await f.service.chat(user as never, 'p', 'Project summary', 'en');
+
+    expect(result.text).toContain('Member workload');
+    expect(result.text).toContain('Member One: 2');
+    expect(result.text).toContain('By tracker');
+    expect(result.text).toContain('Feature: 4 (100%)');
   });
 });
 

@@ -62,6 +62,10 @@ model AuthIdentity {
  emailVerified Boolean @default(false)
  login String?
  accessToken String?
+ refreshToken String?
+ accessTokenExpiresAt DateTime?
+ refreshTokenExpiresAt DateTime?
+ needsReauth Boolean @default(false)
  createdAt DateTime @default(now())
  updatedAt DateTime @updatedAt
  @@unique([provider, providerUserId])

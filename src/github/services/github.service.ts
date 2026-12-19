@@ -3,19 +3,20 @@ import {
   Injectable,
   Logger,
   ForbiddenException,
+  ConflictException,
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
 
 import { ConfigService } from '@nestjs/config';
 
-import { Octokit } from 'octokit';
+import { Octokit, RequestError } from 'octokit';
 
 import type { Env } from '../../config/types/env.types.js';
 
 import { IN_PROGRESS_LABEL_DEFINITION, STANDARD_LABELS } from '../../common/constants/issues.js';
 
-import { decrypt } from '../../common/utils/crypto.js';
+import { decrypt, encrypt } from '../../common/utils/crypto.js';
 
 import type { User, Repository } from '../../generated/prisma/client.js';
 
@@ -29,6 +30,7 @@ import { PrismaService } from '../../prisma/services/prisma.service.js';
 /** Mọi lời gọi tới GitHub đều đi qua đây, dùng token của chính người dùng đang thao tác. */
 @Injectable()
 export class GithubService {
+  private static readonly refreshSkewMs = 5 * 60 * 1000;
   private readonly logger = new Logger(GithubService.name);
   private readonly repoCache = new Map<string, { expiresAt: number; repos: GithubRepo[] }>();
 
@@ -41,15 +43,186 @@ export class GithubService {
     const identity = await this.prisma.authIdentity.findUnique({
       where: { userId_provider: { userId: user.id, provider: 'GITHUB' } },
     });
-    if (!identity?.accessToken)
-      throw new ForbiddenException('Cần liên kết lại GitHub trong Connected Accounts');
+    if (!identity?.accessToken || identity.needsReauth) throw this.reauthRequired();
     const key = this.config.get('TOKEN_ENCRYPTION_KEY', { infer: true });
+    const credential = await this.usableAccessToken(identity, key);
     // The durable outbox owns retries, including ambiguous CREATE responses.
-    return new Octokit({
-      auth: decrypt(identity.accessToken, key),
+    const client = new Octokit({
+      auth: credential.token,
       request: { timeout: 30000 },
       retry: { enabled: false },
       throttle: { enabled: false },
+    });
+    const encryptedTokenAtCreation = credential.encryptedToken;
+    client.hook.wrap('request', async (request, options) => {
+      try {
+        return await request(options);
+      } catch (error) {
+        if (!(error instanceof RequestError) || error.status !== 401) throw error;
+        const latest = await this.prisma.authIdentity.findUnique({ where: { id: identity.id } });
+        // Another request may have rotated credentials after this Octokit was created.
+        if (
+          latest?.accessToken &&
+          latest.accessToken !== encryptedTokenAtCreation &&
+          !latest.needsReauth
+        ) {
+          return new Octokit({
+            auth: decrypt(latest.accessToken, key),
+            request: { timeout: 30000 },
+            retry: { enabled: false },
+            throttle: { enabled: false },
+          }).request(options);
+        }
+        if (!latest?.accessToken) throw this.reauthRequired();
+        const renewed = await this.usableAccessToken(latest, key, true, encryptedTokenAtCreation);
+        try {
+          return await new Octokit({
+            auth: renewed.token,
+            request: { timeout: 30000 },
+            retry: { enabled: false },
+            throttle: { enabled: false },
+          }).request(options);
+        } catch (retryError) {
+          if (retryError instanceof RequestError && retryError.status === 401) {
+            await this.markNeedsReauth(identity.id, renewed.encryptedToken);
+            throw this.reauthRequired();
+          }
+          throw retryError;
+        }
+      }
+    });
+    return client;
+  }
+
+  private async usableAccessToken(
+    initial: { id: string; accessToken: string | null; accessTokenExpiresAt: Date | null },
+    key: string,
+    forceRefresh = false,
+    rejectedAccessToken?: string,
+  ): Promise<{ token: string; encryptedToken: string }> {
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      initial.accessToken &&
+      (!initial.accessTokenExpiresAt ||
+        initial.accessTokenExpiresAt.getTime() > now + GithubService.refreshSkewMs)
+    ) {
+      return { token: decrypt(initial.accessToken, key), encryptedToken: initial.accessToken };
+    }
+
+    const refreshed = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "AuthIdentity" WHERE id=${initial.id} FOR UPDATE`;
+        const identity = await tx.authIdentity.findUnique({ where: { id: initial.id } });
+        if (!identity?.accessToken || identity.needsReauth) return { error: true as const };
+        const now = Date.now();
+        // A concurrent request may already have rotated the token that received 401.
+        if (rejectedAccessToken && identity.accessToken !== rejectedAccessToken)
+          return {
+            token: decrypt(identity.accessToken, key),
+            encryptedToken: identity.accessToken,
+          };
+        if (
+          !forceRefresh &&
+          (!identity.accessTokenExpiresAt ||
+            identity.accessTokenExpiresAt.getTime() > now + GithubService.refreshSkewMs)
+        )
+          return {
+            token: decrypt(identity.accessToken, key),
+            encryptedToken: identity.accessToken,
+          };
+        if (
+          !identity.refreshToken ||
+          (identity.refreshTokenExpiresAt && identity.refreshTokenExpiresAt.getTime() <= now)
+        ) {
+          await tx.authIdentity.update({ where: { id: initial.id }, data: { needsReauth: true } });
+          return { error: true as const };
+        }
+        const response = await fetch('https://github.com/login/oauth/access_token', {
+          method: 'POST',
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({
+            client_id: this.config.get('GITHUB_CLIENT_ID', { infer: true }),
+            client_secret: this.config.get('GITHUB_CLIENT_SECRET', { infer: true }),
+            grant_type: 'refresh_token',
+            refresh_token: decrypt(identity.refreshToken, key),
+          }),
+        });
+        if (response.status === 408 || response.status === 429 || response.status >= 500)
+          throw new Error('GitHub token refresh temporarily failed');
+        if (!response.ok) {
+          await tx.authIdentity.update({
+            where: { id: initial.id },
+            data: { needsReauth: true },
+          });
+          return { error: true as const };
+        }
+        const payload = (await response.json()) as {
+          access_token?: string;
+          expires_in?: number;
+          refresh_token?: string;
+          refresh_token_expires_in?: number;
+        };
+        if (
+          typeof payload.access_token !== 'string' ||
+          payload.access_token.length === 0 ||
+          typeof payload.expires_in !== 'number' ||
+          !Number.isFinite(payload.expires_in) ||
+          payload.expires_in <= 0 ||
+          typeof payload.refresh_token !== 'string' ||
+          payload.refresh_token.trim().length === 0 ||
+          typeof payload.refresh_token_expires_in !== 'number' ||
+          !Number.isFinite(payload.refresh_token_expires_in) ||
+          payload.refresh_token_expires_in <= 0
+        ) {
+          await tx.authIdentity.update({
+            where: { id: initial.id },
+            data: {
+              accessToken: null,
+              accessTokenExpiresAt: null,
+              refreshToken: null,
+              refreshTokenExpiresAt: null,
+              needsReauth: true,
+            },
+          });
+          return { error: true as const };
+        }
+
+        const refreshedAt = Date.now();
+        const encryptedAccessToken = encrypt(payload.access_token, key);
+        await tx.authIdentity.update({
+          where: { id: initial.id },
+          data: {
+            accessToken: encryptedAccessToken,
+            refreshToken: encrypt(payload.refresh_token, key),
+            accessTokenExpiresAt: new Date(refreshedAt + payload.expires_in * 1000),
+            refreshTokenExpiresAt: new Date(refreshedAt + payload.refresh_token_expires_in * 1000),
+            needsReauth: false,
+          },
+        });
+        return { token: payload.access_token, encryptedToken: encryptedAccessToken };
+      },
+      { timeout: 20000, maxWait: 10000 },
+    );
+    if ('error' in refreshed) throw this.reauthRequired();
+    return refreshed;
+  }
+
+  private async markNeedsReauth(identityId: string, accessToken: string): Promise<void> {
+    await this.prisma.authIdentity.updateMany({
+      where: { id: identityId, accessToken },
+      data: { needsReauth: true },
+    });
+  }
+
+  private reauthRequired(): ConflictException {
+    return new ConflictException({
+      code: 'GITHUB_REAUTH_REQUIRED',
+      message: 'Kết nối GitHub cần được xác thực lại. Dữ liệu KanbanGit của bạn vẫn an toàn.',
     });
   }
 

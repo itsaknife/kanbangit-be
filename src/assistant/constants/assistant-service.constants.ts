@@ -42,14 +42,16 @@ export const assistantTools: FunctionDeclaration[] = [
   {
     name: 'search_issues',
     description:
-      'Search issues in current project. Use results to resolve exact issue IDs; ask when ambiguous.',
+      'Search issues only in the current project. Use issueCode for an exact internal code, title for title text, or search for broader text across code/title/description. Results are paginated; use page to continue. Use results to resolve exact issue IDs and ask when ambiguous.',
     parametersJsonSchema: {
       type: 'object',
       properties: {
-        search: { type: 'string' },
+        search: { type: 'string', maxLength: 200 },
+        issueCode: { type: 'string', maxLength: 100 },
+        title: { type: 'string', maxLength: 200 },
         status: ISSUE_FIELDS.status,
         priority: ISSUE_FIELDS.priority,
-        page: { type: 'integer', minimum: 1 },
+        page: { type: 'integer', minimum: 1, maximum: 100 },
       },
       additionalProperties: false,
     },
@@ -67,7 +69,7 @@ export const assistantTools: FunctionDeclaration[] = [
   {
     name: 'create_issue',
     description:
-      'Prepare new issue for confirmation; trackerId and title required. Never invent IDs.',
+      'Prepare a new issue for confirmation; trackerId and title are required. If the user selected a tracker by name, resolve its active ID through get_project_summary. Never invent IDs.',
     parametersJsonSchema: {
       type: 'object',
       properties: ISSUE_FIELDS,

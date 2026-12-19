@@ -30,6 +30,7 @@ import type { PrismaService } from '../../prisma/services/prisma.service.js';
 import type { Env } from '../../config/types/env.types.js';
 
 import { oauthSessionHash } from '../utils/oauth-state.js';
+import { encrypt } from '../../common/utils/crypto.js';
 
 function fixture() {
   const users: Record<string, unknown>[] = [];
@@ -117,6 +118,25 @@ const account = (provider: 'GOOGLE' | 'GITHUB', id: string, email: string): Prov
 });
 
 describe('account resolution without automatic merge', () => {
+  it('persists encrypted GitHub credentials on the linked AuthIdentity', async () => {
+    const f = fixture();
+    const credentials = {
+      accessToken: encrypt('github-access', 'a'.repeat(64)),
+      refreshToken: encrypt('github-refresh', 'a'.repeat(64)),
+      accessTokenExpiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000),
+      refreshTokenExpiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
+    };
+
+    await f.service.resolve({
+      ...account('GITHUB', '90100', 'github@example.test'),
+      ...credentials,
+    });
+
+    expect(f.identities[0]).toMatchObject(credentials);
+    expect(f.identities[0].accessToken).not.toBe('github-access');
+    expect(f.identities[0].refreshToken).not.toBe('github-refresh');
+  });
+
   for (const provider of ['GOOGLE', 'GITHUB'] as const) {
     it(`${provider}: uses the provider name by default and preserves custom display names across login and linking`, async () => {
       const f = fixture();

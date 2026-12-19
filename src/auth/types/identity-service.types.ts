@@ -9,4 +9,7 @@ export interface ProviderAccount {
   name: string | null;
   avatarUrl: string;
   accessToken: string | null;
+  refreshToken?: string | null;
+  accessTokenExpiresAt?: Date | null;
+  refreshTokenExpiresAt?: Date | null;
 }

@@ -196,7 +196,7 @@ describe('GitHub invitations without local membership writes', () => {
       { authIdentity: { findUnique: async () => null } } as never,
     );
     await expect(github.listRepositoryInvitations(user, f.project)).rejects.toThrow(
-      'liên kết lại GitHub',
+      'xác thực lại',
     );
   });
   it('cancels only pending invitations in the scoped repository', async () => {

@@ -14,6 +14,7 @@ import { MailService } from '../../mail/services/mail.service.js';
 import { PrismaService } from '../../prisma/services/prisma.service.js';
 
 import { NotificationsService } from '../services/notifications.service.js';
+import { notificationEmail } from '../utils/notification-email.js';
 
 import {
   channels,
@@ -103,7 +104,19 @@ export class NotificationWorker implements OnModuleInit, OnModuleDestroy {
         include: {
           notification: {
             include: {
-              issue: true,
+              issue: {
+                select: {
+                  id: true,
+                  issueCode: true,
+                  title: true,
+                  status: true,
+                  priority: true,
+                  endDate: true,
+                  assigneeId: true,
+                  deletedAt: true,
+                },
+              },
+              repository: { select: { id: true, displayName: true, fullName: true } },
               user: {
                 include: {
                   identities: {
@@ -182,7 +195,13 @@ export class NotificationWorker implements OnModuleInit, OnModuleDestroy {
         where: { ...owned, leaseUntil: { gt: new Date() } },
       });
       if (!stillOwned) return;
-      await this.mail.send(address!, notification.title, notification.message, notification.id);
+      const email = notificationEmail(
+        notification,
+        job.notification.repository,
+        issue,
+        this.config.get('FRONTEND_URL', { infer: true }),
+      );
+      await this.mail.send(address!, notification.title, email.text, notification.id, email.html);
       await this.prisma.notificationEmailOutbox.updateMany({
         where: owned,
         data: {

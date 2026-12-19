@@ -20,6 +20,7 @@ import { NotificationsService } from '../services/notifications.service.js';
 import { NotificationWorker } from '../workers/notification.worker.js';
 
 import { NotificationsController } from '../controllers/notifications.controller.js';
+import { notificationEmail } from '../utils/notification-email.js';
 
 function database() {
   const events = new Map<string, Record<string, unknown>>();
@@ -82,6 +83,7 @@ const issue = (patch: Partial<Issue> = {}) =>
     title: 'Công việc',
     assigneeId: 'assignee',
     status: 'todo',
+    priority: 'high',
     endDate: new Date('2026-11-18T00:00:00Z'),
     deletedAt: null,
     updatedAt: new Date('2026-11-18T02:00:00Z'),
@@ -366,6 +368,11 @@ describe('M7 durable email delivery', () => {
       title: 'Tiêu đề',
       message: 'Thông báo',
       issue: issue(),
+      repository: {
+        id: 'project',
+        displayName: 'Project thử nghiệm',
+        fullName: 'owner/repo',
+      },
       user: { identities: [{ email: 'owner@example.test' }] },
     };
     const base = database();
@@ -384,7 +391,7 @@ describe('M7 durable email delivery', () => {
       db as unknown as PrismaService,
       {} as NotificationsService,
       mail as unknown as MailService,
-      {} as ConfigService<Env, true>,
+      { get: () => 'http://localhost:3000' } as unknown as ConfigService<Env, true>,
     );
   });
   it('leaves queue untouched without configured mail', async () => {
@@ -400,12 +407,66 @@ describe('M7 durable email delivery', () => {
     expect(mail.send).toHaveBeenCalledWith(
       'owner@example.test',
       'Tiêu đề',
-      'Thông báo',
+      expect.stringContaining('http://localhost:3000/projects/project/issues/issue'),
       'unique-notification-id',
+      expect.stringContaining('Mở Issue'),
     );
+    expect(mail.send.mock.calls[0][4]).toContain('Project thử nghiệm');
+    expect(mail.send.mock.calls[0][4]).toContain('TASK-1');
+    expect(mail.send.mock.calls[0][4]).toContain('Công việc');
+    expect(mail.send.mock.calls[0][4]).toContain('Ưu tiên');
     expect(db.notificationEmailOutbox.updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'SENT' }) }),
     );
+  });
+
+  describe('notification email presentation', () => {
+    it('creates a project-branded HTML email with issue details and a direct issue link', () => {
+      const email = notificationEmail(
+        {
+          type: 'MENTION',
+          title: 'TASK-1: Bạn được nhắc đến',
+          message: 'An & B đã nhắc bạn trong bình luận.',
+        },
+        { id: 'project id', displayName: 'Kế hoạch <Q4>', fullName: 'org/repo' },
+        {
+          id: 'issue/id',
+          issueCode: 'TASK-1',
+          title: 'Review <script>alert(1)</script>',
+          status: 'in_progress',
+          priority: 'high',
+          endDate: new Date('2026-12-20T00:00:00.000Z'),
+        },
+        'https://app.example.test',
+      );
+
+      expect(email.html).toContain('Kế hoạch &lt;Q4&gt;');
+      expect(email.html).toContain('Review &lt;script&gt;alert(1)&lt;/script&gt;');
+      expect(email.html).not.toContain('<script>');
+      expect(email.html).toContain(
+        'https://app.example.test/projects/project%20id/issues/issue%2Fid',
+      );
+      expect(email.html).toContain('Trạng thái<br>');
+      expect(email.html).toContain('>Đang thực hiện</strong>');
+      expect(email.html).toContain('Ưu tiên<br>');
+      expect(email.html).toContain('>Cao</strong>');
+      expect(email.text).toContain(
+        'https://app.example.test/projects/project%20id/issues/issue%2Fid',
+      );
+    });
+
+    it('links project-level notifications to the project issue list', () => {
+      const email = notificationEmail(
+        { type: 'MENTION', title: 'Thông báo', message: 'Chi tiết' },
+        { id: 'project', displayName: null, fullName: 'owner/repo' },
+        null,
+        'https://app.example.test',
+      );
+
+      expect(email.html).toContain('owner/repo');
+      expect(email.html).toContain('https://app.example.test/projects/project/issues');
+      expect(email.html).toContain('Mở Project');
+    });
   });
   it('cancels an old Owner-only job when the Owner is not the assignee', async () => {
     notification.issue = issue({ assigneeId: 'someone-else' });

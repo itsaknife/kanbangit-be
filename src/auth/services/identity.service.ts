@@ -99,6 +99,18 @@ export class IdentityService {
         accessToken: null,
       };
     } else {
+      if (
+        typeof token.expires_in !== 'number' ||
+        !Number.isFinite(token.expires_in) ||
+        token.expires_in <= 0 ||
+        typeof token.refresh_token !== 'string' ||
+        token.refresh_token.trim().length === 0 ||
+        typeof token.refresh_token_expires_in !== 'number' ||
+        !Number.isFinite(token.refresh_token_expires_in) ||
+        token.refresh_token_expires_in <= 0
+      ) {
+        throw new BadRequestException('GitHub OAuth không trả đủ thông tin credential hợp lệ');
+      }
       const client = new Octokit({ auth: token.access_token });
       const [{ data: p }, { data: emails }] = await Promise.all([
         client.rest.users.getAuthenticated(),
@@ -117,17 +129,12 @@ export class IdentityService {
           token.access_token,
           this.config.get('TOKEN_ENCRYPTION_KEY', { infer: true }),
         ),
-        refreshToken: token.refresh_token
-          ? encrypt(token.refresh_token, this.config.get('TOKEN_ENCRYPTION_KEY', { infer: true }))
-          : null,
-        accessTokenExpiresAt:
-          typeof token.expires_in === 'number'
-            ? new Date(Date.now() + token.expires_in * 1000)
-            : null,
-        refreshTokenExpiresAt:
-          typeof token.refresh_token_expires_in === 'number'
-            ? new Date(Date.now() + token.refresh_token_expires_in * 1000)
-            : null,
+        refreshToken: encrypt(
+          token.refresh_token,
+          this.config.get('TOKEN_ENCRYPTION_KEY', { infer: true }),
+        ),
+        accessTokenExpiresAt: new Date(Date.now() + token.expires_in * 1000),
+        refreshTokenExpiresAt: new Date(Date.now() + token.refresh_token_expires_in * 1000),
       };
     }
     return account;

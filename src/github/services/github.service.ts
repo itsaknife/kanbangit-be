@@ -74,12 +74,7 @@ export class GithubService {
           }).request(options);
         }
         if (!latest?.accessToken) throw this.reauthRequired();
-        const renewed = await this.usableAccessToken(
-          latest,
-          key,
-          true,
-          encryptedTokenAtCreation,
-        );
+        const renewed = await this.usableAccessToken(latest, key, true, encryptedTokenAtCreation);
         try {
           return await new Octokit({
             auth: renewed.token,
@@ -143,61 +138,73 @@ export class GithubService {
           await tx.authIdentity.update({ where: { id: initial.id }, data: { needsReauth: true } });
           return { error: true as const };
         }
-        let payload: {
-          access_token?: string;
-          expires_in?: number;
-          refresh_token?: string;
-          refresh_token_expires_in?: number;
-        };
-        try {
-          const response = await fetch('https://github.com/login/oauth/access_token', {
-            method: 'POST',
-            signal: AbortSignal.timeout(15000),
-            headers: {
-              Accept: 'application/json',
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            body: new URLSearchParams({
-              client_id: this.config.get('GITHUB_CLIENT_ID', { infer: true }),
-              client_secret: this.config.get('GITHUB_CLIENT_SECRET', { infer: true }),
-              grant_type: 'refresh_token',
-              refresh_token: decrypt(identity.refreshToken, key),
-            }),
-          });
-          const parsed = (await response.json()) as typeof payload & { error?: string };
-          if (!response.ok || !parsed.access_token || typeof parsed.expires_in !== 'number') {
-            await tx.authIdentity.update({
-              where: { id: initial.id },
-              data: { needsReauth: true },
-            });
-            return { error: true as const };
-          }
-          payload = parsed;
-        } catch {
+        const response = await fetch('https://github.com/login/oauth/access_token', {
+          method: 'POST',
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({
+            client_id: this.config.get('GITHUB_CLIENT_ID', { infer: true }),
+            client_secret: this.config.get('GITHUB_CLIENT_SECRET', { infer: true }),
+            grant_type: 'refresh_token',
+            refresh_token: decrypt(identity.refreshToken, key),
+          }),
+        });
+        if (response.status === 408 || response.status === 429 || response.status >= 500)
+          throw new Error('GitHub token refresh temporarily failed');
+        if (!response.ok) {
           await tx.authIdentity.update({
             where: { id: initial.id },
             data: { needsReauth: true },
           });
           return { error: true as const };
         }
+        const payload = (await response.json()) as {
+          access_token?: string;
+          expires_in?: number;
+          refresh_token?: string;
+          refresh_token_expires_in?: number;
+        };
+        if (
+          typeof payload.access_token !== 'string' ||
+          payload.access_token.length === 0 ||
+          typeof payload.expires_in !== 'number' ||
+          !Number.isFinite(payload.expires_in) ||
+          payload.expires_in <= 0 ||
+          typeof payload.refresh_token !== 'string' ||
+          payload.refresh_token.trim().length === 0 ||
+          typeof payload.refresh_token_expires_in !== 'number' ||
+          !Number.isFinite(payload.refresh_token_expires_in) ||
+          payload.refresh_token_expires_in <= 0
+        ) {
+          await tx.authIdentity.update({
+            where: { id: initial.id },
+            data: {
+              accessToken: null,
+              accessTokenExpiresAt: null,
+              refreshToken: null,
+              refreshTokenExpiresAt: null,
+              needsReauth: true,
+            },
+          });
+          return { error: true as const };
+        }
 
-        // Persist rotated credentials only after the provider response has been validated.
-        const rotatedRefreshToken = payload.refresh_token ?? decrypt(identity.refreshToken, key);
-        const encryptedAccessToken = encrypt(payload.access_token!, key);
+        const refreshedAt = Date.now();
+        const encryptedAccessToken = encrypt(payload.access_token, key);
         await tx.authIdentity.update({
           where: { id: initial.id },
           data: {
             accessToken: encryptedAccessToken,
-            refreshToken: encrypt(rotatedRefreshToken, key),
-            accessTokenExpiresAt: new Date(Date.now() + payload.expires_in! * 1000),
-            refreshTokenExpiresAt:
-              typeof payload.refresh_token_expires_in === 'number'
-                ? new Date(Date.now() + payload.refresh_token_expires_in * 1000)
-                : identity.refreshTokenExpiresAt,
+            refreshToken: encrypt(payload.refresh_token, key),
+            accessTokenExpiresAt: new Date(refreshedAt + payload.expires_in * 1000),
+            refreshTokenExpiresAt: new Date(refreshedAt + payload.refresh_token_expires_in * 1000),
             needsReauth: false,
           },
         });
-        return { token: payload.access_token!, encryptedToken: encryptedAccessToken };
+        return { token: payload.access_token, encryptedToken: encryptedAccessToken };
       },
       { timeout: 20000, maxWait: 10000 },
     );

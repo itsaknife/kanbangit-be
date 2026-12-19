@@ -14,11 +14,7 @@ import { IdentityService } from './services/identity.service.js';
 
 import { IdentitiesController } from './controllers/identities.controller.js';
 
-import { AuthService } from './services/auth.service.js';
-
 import { SessionService } from './services/session.service.js';
-
-import { GithubModule } from '../github/github.module.js';
 
 import { AvatarFilesController, ProfileController } from './controllers/profile.controller.js';
 
@@ -28,7 +24,6 @@ import { AccountDeletionService } from './services/account-deletion.service.js';
 
 @Module({
   imports: [
-    GithubModule,
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<Env, true>) => ({
@@ -44,7 +39,7 @@ import { AccountDeletionService } from './services/account-deletion.service.js';
     AvatarFilesController,
     AccountDeletionController,
   ],
-  providers: [IdentityService, AuthService, SessionService, JwtAuthGuard, AccountDeletionService],
+  providers: [IdentityService, SessionService, JwtAuthGuard, AccountDeletionService],
   exports: [SessionService, JwtAuthGuard],
 })
 export class AuthModule {}

@@ -51,4 +51,38 @@ describe('GitHub expiring OAuth credentials', () => {
     expect(identity.refreshTokenExpiresAt!.getTime()).toBeGreaterThan(Date.now());
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it.each([
+    {
+      missing: 'refresh token',
+      response: {
+        access_token: 'github-access',
+        expires_in: 28800,
+        refresh_token_expires_in: 15897600,
+      },
+    },
+    {
+      missing: 'refresh-token expiration',
+      response: {
+        access_token: 'github-access',
+        expires_in: 28800,
+        refresh_token: 'github-refresh',
+      },
+    },
+  ])('rejects GitHub OAuth when $missing is absent', async ({ response }) => {
+    const config = new ConfigService({
+      API_URL: 'https://api.example.test',
+      GITHUB_CLIENT_ID: 'github-client',
+      GITHUB_CLIENT_SECRET: 'github-secret',
+      TOKEN_ENCRYPTION_KEY: encryptionKey,
+    }) as ConfigService<Env, true>;
+    const service = new IdentityService({} as PrismaService, config);
+    const fetchMock = vi.fn(async () => Response.json(response));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(service.exchange('GITHUB', 'oauth-code')).rejects.toThrow(
+      'GitHub OAuth không trả đủ thông tin credential hợp lệ',
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

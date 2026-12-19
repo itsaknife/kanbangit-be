@@ -122,6 +122,68 @@ describe('GitHub OAuth expiring-token refresh', () => {
     expect(f.row.needsReauth).toBe(true);
   });
 
+  it('does not require reconnect after a temporary network failure', async () => {
+    const f = fixture();
+    const networkError = new TypeError('fetch failed');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(networkError));
+
+    await expect(f.service.client(user)).rejects.toBe(networkError);
+
+    expect(f.row.needsReauth).toBe(false);
+    expect(decrypt(f.row.refreshToken, key)).toBe('old-refresh');
+  });
+
+  it('keeps credentials retryable when GitHub is temporarily unavailable', async () => {
+    const f = fixture();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 })),
+    );
+
+    await expect(f.service.client(user)).rejects.toThrow('GitHub token refresh temporarily failed');
+
+    expect(f.row.needsReauth).toBe(false);
+    expect(decrypt(f.row.refreshToken, key)).toBe('old-refresh');
+  });
+
+  it.each([
+    {
+      missing: 'rotated refresh token',
+      payload: {
+        access_token: 'new-access',
+        expires_in: 28800,
+        refresh_token_expires_in: 15897600,
+      },
+    },
+    {
+      missing: 'rotated refresh-token expiration',
+      payload: {
+        access_token: 'new-access',
+        expires_in: 28800,
+        refresh_token: 'rotated-refresh',
+      },
+    },
+  ])('requires a new $missing before storing refreshed credentials', async ({ payload }) => {
+    const f = fixture();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(payload)),
+    );
+
+    await expect(f.service.client(user)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'GITHUB_REAUTH_REQUIRED' }),
+    });
+
+    expect(f.row).toMatchObject({
+      accessToken: null,
+      accessTokenExpiresAt: null,
+      refreshToken: null,
+      refreshTokenExpiresAt: null,
+      needsReauth: true,
+    });
+  });
+
   it('refreshes once and retries a GitHub request that returns 401 before the recorded expiry', async () => {
     const f = fixture();
     let refreshCount = 0;
